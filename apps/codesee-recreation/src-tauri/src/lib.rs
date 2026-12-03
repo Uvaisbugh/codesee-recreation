@@ -1,11 +1,14 @@
 use codesee_core::db::Database;
 use codesee_core::error::ApiError;
+use codesee_core::graph_query;
 use codesee_core::indexer;
 use codesee_core::jobs::JobRegistry;
 use codesee_core::models::{
-    AppSettings, DiagnosticEntry, DiagnosticLevel, JobInfo, RepositoryRecord, SnapshotGraph,
-    SnapshotRecord, SymbolEntity,
+    AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, JobInfo, MapItemPosition,
+    MapLayoutConfig, MapProjection, MapProjectionRequest, NeighborItem, RepositoryRecord,
+    SearchResultItem, SnapshotGraph, SnapshotRecord, SourceSlice, SymbolEntity,
 };
+use codesee_core::path_guard::{resolve_scoped_path, validate_repo_root};
 use tauri::{Manager, State};
 
 pub struct AppState {
@@ -135,6 +138,141 @@ fn get_file_symbols(
         .map_err(|e| ApiError::from(&e))
 }
 
+#[tauri::command]
+fn project_map(
+    state: State<'_, AppState>,
+    request: MapProjectionRequest,
+) -> Result<MapProjection, ApiError> {
+    graph_query::project_repository_map(&state.db, &request).map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn search_entities(
+    state: State<'_, AppState>,
+    snapshot_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchResultItem>, ApiError> {
+    graph_query::search_entities(&state.db, &snapshot_id, &query, limit.unwrap_or(25))
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn get_node_neighbors(
+    state: State<'_, AppState>,
+    snapshot_id: String,
+    node_id: String,
+) -> Result<Vec<NeighborItem>, ApiError> {
+    graph_query::get_node_neighbors(&state.db, &snapshot_id, &node_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn read_source_file(
+    state: State<'_, AppState>,
+    repository_id: String,
+    relative_path: String,
+    center_line: Option<u32>,
+    radius: Option<u32>,
+) -> Result<SourceSlice, ApiError> {
+    graph_query::read_scoped_source(
+        &state.db,
+        &repository_id,
+        &relative_path,
+        center_line,
+        radius.unwrap_or(25),
+    )
+    .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn open_in_editor(
+    state: State<'_, AppState>,
+    repository_id: String,
+    relative_path: String,
+    line: Option<u32>,
+) -> Result<(), ApiError> {
+    let repo = state
+        .db
+        .open_repository(&repository_id)
+        .map_err(|e| ApiError::from(&e))?;
+    let root = validate_repo_root(&repo.canonical_path).map_err(|e| ApiError::from(&e))?;
+    let abs = resolve_scoped_path(&root, &relative_path).map_err(|e| ApiError::from(&e))?;
+    let target = match line {
+        Some(l) => format!("{}:{}", abs.to_string_lossy(), l),
+        None => abs.to_string_lossy().to_string(),
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        let launched = std::process::Command::new("code.cmd")
+            .args(["--goto", &target])
+            .spawn();
+        if launched.is_err() {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", &abs.to_string_lossy()])
+                .spawn();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("code")
+            .args(["--goto", &target])
+            .spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_code_map(
+    state: State<'_, AppState>,
+    repository_id: String,
+    snapshot_id: String,
+    name: String,
+    description: Option<String>,
+    config: MapLayoutConfig,
+    items: Vec<MapItemPosition>,
+) -> Result<CodeMapRecord, ApiError> {
+    state
+        .db
+        .save_code_map(
+            &repository_id,
+            &snapshot_id,
+            &name,
+            description.as_deref(),
+            &config,
+            &items,
+        )
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn list_code_maps(
+    state: State<'_, AppState>,
+    repository_id: String,
+) -> Result<Vec<CodeMapRecord>, ApiError> {
+    state
+        .db
+        .list_code_maps(&repository_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn load_code_map(state: State<'_, AppState>, map_id: String) -> Result<CodeMapRecord, ApiError> {
+    state
+        .db
+        .load_code_map(&map_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn delete_code_map(state: State<'_, AppState>, map_id: String) -> Result<(), ApiError> {
+    state
+        .db
+        .delete_code_map(&map_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -172,6 +310,15 @@ pub fn run() {
             get_latest_snapshot,
             get_snapshot_graph,
             get_file_symbols,
+            project_map,
+            search_entities,
+            get_node_neighbors,
+            read_source_file,
+            open_in_editor,
+            save_code_map,
+            list_code_maps,
+            load_code_map,
+            delete_code_map,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

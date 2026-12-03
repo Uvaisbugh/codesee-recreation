@@ -4,16 +4,14 @@ import type {
   DiagnosticEntry,
   JobInfo,
   RepositoryRecord,
-  SnapshotGraph,
-  SymbolEntity,
+  SnapshotRecord,
 } from "@codesee/shared-types";
+import { MapWorkspace } from "./MapWorkspace";
 import {
   addRepository,
   cancelJob,
   getAppSettings,
-  getFileSymbols,
   getLatestSnapshot,
-  getSnapshotGraph,
   indexRepository,
   listDiagnostics,
   listJobs,
@@ -40,9 +38,7 @@ export function App() {
   const [diagnostics, setDiagnostics] = useState<DiagnosticEntry[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [snapshotGraph, setSnapshotGraph] = useState<SnapshotGraph | null>(null);
-  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
-  const [fileSymbols, setFileSymbols] = useState<SymbolEntity[]>([]);
+  const [snapshot, setSnapshot] = useState<SnapshotRecord | null>(null);
   const [indexing, setIndexing] = useState(false);
   const [pathInput, setPathInput] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -97,16 +93,7 @@ export function App() {
 
   async function loadSnapshotForRepo(repoId: string) {
     const latest = await getLatestSnapshot(repoId);
-    if (!latest) {
-      setSnapshotGraph(null);
-      setSelectedFileId(null);
-      setFileSymbols([]);
-      return;
-    }
-    const graph = await getSnapshotGraph(latest.id);
-    setSnapshotGraph(graph);
-    setSelectedFileId(null);
-    setFileSymbols([]);
+    setSnapshot(latest);
   }
 
   async function handleOpen(id: string) {
@@ -128,26 +115,12 @@ export function App() {
     setIndexing(true);
     try {
       const snap = await indexRepository(activeRepo.id);
-      const graph = await getSnapshotGraph(snap.id);
-      setSnapshotGraph(graph);
-      setSelectedFileId(null);
-      setFileSymbols([]);
+      setSnapshot(snap);
       await refreshAll();
     } catch (err) {
       setError(formatError(err));
     } finally {
       setIndexing(false);
-    }
-  }
-
-  async function handleSelectFile(fileId: string) {
-    if (!snapshotGraph) return;
-    setSelectedFileId(fileId);
-    try {
-      const syms = await getFileSymbols(snapshotGraph.snapshot.id, fileId);
-      setFileSymbols(syms);
-    } catch (err) {
-      setError(formatError(err));
     }
   }
 
@@ -288,118 +261,13 @@ export function App() {
         )}
 
         {tab === "workspace" && activeRepo && (
-          <>
-            <section className="panel">
-              <div className="row" style={{ justifyContent: "space-between" }}>
-                <div>
-                  <h2 style={{ margin: 0 }}>{activeRepo.displayName}</h2>
-                  <p className="muted" style={{ margin: "4px 0 0" }}>
-                    {activeRepo.canonicalPath}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={indexing}
-                  onClick={() => void handleRunIndex()}
-                >
-                  {indexing ? "Indexing..." : snapshotGraph ? "Re-Index Repository" : "Index Repository"}
-                </button>
-              </div>
-              {snapshotGraph ? (
-                <p className="muted" style={{ marginTop: 12 }}>
-                  Snapshot <strong>{snapshotGraph.snapshot.status}</strong> ·{" "}
-                  {snapshotGraph.snapshot.fileCount} files ·{" "}
-                  {snapshotGraph.snapshot.symbolCount} symbols ·{" "}
-                  {snapshotGraph.snapshot.moduleCount} modules ·{" "}
-                  {snapshotGraph.snapshot.edgeCount} edges (reused{" "}
-                  {snapshotGraph.snapshot.reusedFiles}, reparsed{" "}
-                  {snapshotGraph.snapshot.reparsedFiles})
-                </p>
-              ) : (
-                <p className="muted" style={{ marginTop: 12 }}>
-                  No indexed snapshot yet. Click &ldquo;Index Repository&rdquo; to scan and build
-                  the canonical graph.
-                </p>
-              )}
-            </section>
-
-            {snapshotGraph && (
-              <>
-                <section className="panel">
-                  <h3>Indexed Files ({snapshotGraph.files.length})</h3>
-                  <div className="repo-list">
-                    {snapshotGraph.files.slice(0, 100).map((f) => (
-                      <div key={f.id} className="repo-card">
-                        <div>
-                          <strong>{f.relativePath}</strong>
-                          <div className="muted">
-                            {f.language} · {f.fileKind} · parse: {f.parseStatus}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="secondary"
-                          onClick={() => void handleSelectFile(f.id)}
-                        >
-                          {selectedFileId === f.id ? "Selected" : "Inspect Symbols"}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-
-                {selectedFileId && (
-                  <section className="panel">
-                    <h3>Symbols ({fileSymbols.length})</h3>
-                    {fileSymbols.length === 0 ? (
-                      <p className="muted">No symbols extracted for this file.</p>
-                    ) : (
-                      <div className="repo-list">
-                        {fileSymbols.map((s) => (
-                          <div key={s.id} className="repo-card">
-                            <div>
-                              <strong>{s.qualifiedName}</strong>{" "}
-                              <span className="badge">{s.kind}</span>{" "}
-                              <span className="badge">{s.visibility}</span>
-                              <div className="muted">
-                                Lines {s.startLine}–{s.endLine}
-                                {s.signature ? ` · ${s.signature}` : ""}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                <section className="panel">
-                  <h3>Graph Edges ({snapshotGraph.edges.length})</h3>
-                  <div className="repo-list">
-                    {snapshotGraph.edges.slice(0, 100).map((edge) => {
-                      const src = snapshotGraph.nodes.find((n) => n.id === edge.sourceNodeId);
-                      const tgt = snapshotGraph.nodes.find((n) => n.id === edge.targetNodeId);
-                      const ev = snapshotGraph.evidence.find((e) => e.id === edge.evidenceId);
-                      return (
-                        <div key={edge.id} className="repo-card">
-                          <div>
-                            <strong>{src?.label ?? edge.sourceNodeId}</strong>{" "}
-                            <span className="badge">{edge.relationshipType}</span>{" "}
-                            <strong>{tgt?.label ?? edge.targetNodeId}</strong>
-                            <div className="muted">
-                              Support: {edge.supportLevel}
-                              {ev ? ` · Evidence: ${ev.evidenceKind} (lines ${ev.startLine}–${ev.endLine})` : ""}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              </>
-            )}
-          </>
+          <MapWorkspace
+            repository={activeRepo}
+            snapshot={snapshot}
+            indexing={indexing}
+            onRunIndex={handleRunIndex}
+            onError={setError}
+          />
         )}
 
         {tab === "diagnostics" && (
