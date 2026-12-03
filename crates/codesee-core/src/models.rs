@@ -240,7 +240,7 @@ pub struct ModuleEntity {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationshipType {
     Contains,
@@ -297,7 +297,7 @@ impl RelationshipType {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportLevel {
     ProvenStatic,
@@ -380,4 +380,136 @@ pub struct SnapshotGraph {
     pub nodes: Vec<GraphNodeRecord>,
     pub edges: Vec<GraphEdgeRecord>,
     pub evidence: Vec<EvidenceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MapProjectionRequest {
+    pub snapshot_id: String,
+    pub expanded_module_ids: Vec<String>,
+    pub expanded_file_ids: Vec<String>,
+    pub relationship_types: Option<Vec<RelationshipType>>,
+    pub support_levels: Option<Vec<SupportLevel>>,
+    pub max_nodes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedNode {
+    pub id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub stable_key: String,
+    pub label: String,
+    pub subtitle: Option<String>,
+    pub parent_node_id: Option<String>,
+    pub is_expanded: bool,
+    pub child_count: usize,
+    pub position_x: f64,
+    pub position_y: f64,
+    pub file_path: Option<String>,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedEdge {
+    pub id: String,
+    pub source_node_id: String,
+    pub target_node_id: String,
+    pub relationship_type: RelationshipType,
+    pub support_level: SupportLevel,
+    pub evidence_id: Option<String>,
+    pub evidence_kind: Option<String>,
+    pub source_file_path: Option<String>,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+    pub aggregated_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapProjection {
+    pub snapshot_id: String,
+    pub nodes: Vec<ProjectedNode>,
+    pub edges: Vec<ProjectedEdge>,
+    pub truncated: bool,
+    pub total_canonical_nodes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultItem {
+    pub node_id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub label: String,
+    pub file_path: Option<String>,
+    pub start_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeighborItem {
+    pub node_id: String,
+    pub label: String,
+    pub entity_type: String,
+    pub relationship_type: RelationshipType,
+    pub support_level: SupportLevel,
+    pub direction: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceLine {
+    pub line_number: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSlice {
+    pub relative_path: String,
+    pub language: String,
+    pub total_lines: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub lines: Vec<SourceLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MapLayoutConfig {
+    pub expanded_module_ids: Vec<String>,
+    pub expanded_file_ids: Vec<String>,
+    pub viewport_x: f64,
+    pub viewport_y: f64,
+    pub viewport_zoom: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapItemPosition {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub position_x: f64,
+    pub position_y: f64,
+    pub collapsed: bool,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeMapRecord {
+    pub id: String,
+    pub repository_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub snapshot_id: String,
+    pub is_stale: bool,
+    pub config: MapLayoutConfig,
+    pub items: Vec<MapItemPosition>,
 }
