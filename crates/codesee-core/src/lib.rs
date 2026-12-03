@@ -1,0 +1,255 @@
+pub mod db;
+pub mod error;
+pub mod indexer;
+pub mod jobs;
+pub mod models;
+pub mod parser_ts;
+pub mod path_guard;
+pub mod scanner;
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use crate::db::Database;
+    use crate::error::CoreError;
+    use crate::jobs::JobRegistry;
+    use crate::models::{AppSettings, DiagnosticLevel, JobStatus, RepositoryStatus};
+    use crate::path_guard::{resolve_scoped_path, validate_repo_root};
+
+    #[test]
+    fn fresh_database_migrates_to_current_version() {
+        let db = Database::open_in_memory().expect("open in memory");
+        assert_eq!(db.schema_version().expect("version"), 2);
+    }
+
+    #[test]
+    fn repository_add_deduplicates_open_and_remove() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("state.db");
+        let repo_dir = tmp.path().join("sample-repo");
+        std::fs::create_dir_all(&repo_dir).expect("create repo dir");
+
+        let db = Database::open(&db_path).expect("open db");
+        let first = db
+            .add_repository(repo_dir.to_str().unwrap(), Some("Sample Repo"))
+            .expect("add repo");
+        let second = db
+            .add_repository(repo_dir.to_str().unwrap(), None)
+            .expect("dedup repo");
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(db.list_repositories().expect("list").len(), 1);
+
+        let opened = db.open_repository(&first.id).expect("open");
+        assert_eq!(opened.status, RepositoryStatus::Ready);
+
+        db.remove_repository(&first.id).expect("remove");
+        assert!(db.list_repositories().expect("list").is_empty());
+    }
+
+    #[test]
+    fn missing_repository_on_disk_is_detected() {
+        let tmp = TempDir::new().expect("tempdir");
+        let repo_dir = tmp.path().join("ephemeral-repo");
+        std::fs::create_dir_all(&repo_dir).expect("create repo dir");
+
+        let db = Database::open_in_memory().expect("open db");
+        let repo = db
+            .add_repository(repo_dir.to_str().unwrap(), None)
+            .expect("add repo");
+
+        std::fs::remove_dir_all(&repo_dir).expect("remove dir");
+        let listed = db.list_repositories().expect("list");
+        assert_eq!(listed[0].status, RepositoryStatus::Missing);
+
+        let err = db.open_repository(&repo.id).unwrap_err();
+        assert!(matches!(err, CoreError::PathNotFound(_)));
+    }
+
+    #[test]
+    fn path_guard_rejects_traversal_and_non_directories() {
+        let tmp = TempDir::new().expect("tempdir");
+        let file_path = tmp.path().join("file.txt");
+        std::fs::write(&file_path, "hello").expect("write file");
+
+        assert!(matches!(
+            validate_repo_root(file_path.to_str().unwrap()),
+            Err(CoreError::NotADirectory(_))
+        ));
+
+        assert!(matches!(
+            resolve_scoped_path(tmp.path(), "../outside"),
+            Err(CoreError::PathOutsideScope(_))
+        ));
+    }
+
+    #[test]
+    fn settings_and_diagnostics_persist_across_reopen() {
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("app.db");
+
+        {
+            let db = Database::open(&db_path).expect("open db");
+            let mut settings = AppSettings::default();
+            settings.theme = "dark".into();
+            db.save_app_settings(&settings).expect("save settings");
+            db.record_diagnostic(
+                DiagnosticLevel::Info,
+                "lifecycle",
+                "APP_STARTED",
+                "Initialized workspace",
+                None,
+            )
+            .expect("record diagnostic");
+        }
+
+        let reopened = Database::open(&db_path).expect("reopen db");
+        assert_eq!(reopened.get_app_settings().expect("get").theme, "dark");
+        assert_eq!(reopened.list_diagnostics(10).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn job_registry_supports_progress_and_cancellation() {
+        let registry = JobRegistry::default();
+        let (job, token) = registry.create_job("repo_check", 10, "Starting");
+        assert!(!token.is_cancelled());
+
+        let updated = registry
+            .update_progress(&job.id, JobStatus::Running, 5, 10, "Halfway")
+            .expect("update");
+        assert_eq!(updated.current, 5);
+
+        let cancelled = registry.cancel_job(&job.id).expect("cancel");
+        assert_eq!(cancelled.status, JobStatus::Cancelled);
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn indexer_extracts_ts_js_graph_evidence_and_supports_incremental_and_cancellation() {
+        use crate::indexer::index_repository;
+        use crate::jobs::CancellationToken;
+        use crate::models::{RelationshipType, SnapshotStatus, SupportLevel};
+
+        let tmp = TempDir::new().expect("tempdir");
+        let repo_dir = tmp.path().join("ts-fixture");
+        std::fs::create_dir_all(repo_dir.join("src/core")).expect("mkdir src/core");
+        std::fs::create_dir_all(repo_dir.join("node_modules/ignored-pkg")).expect("mkdir node_modules");
+
+        // .gitignore & ignored file
+        std::fs::write(repo_dir.join(".gitignore"), "dist/\nignored.ts\n").expect("write gitignore");
+        std::fs::write(repo_dir.join("ignored.ts"), "export const secret = 1;").expect("write ignored");
+        std::fs::write(
+            repo_dir.join("node_modules/ignored-pkg/index.js"),
+            "export const x = 1;",
+        )
+        .expect("write node_modules");
+
+        // Source files with imports, re-exports, circular imports, heritage, dynamic import, and malformed file
+        std::fs::write(
+            repo_dir.join("src/core/base.ts"),
+            "export interface Runner { run(): void; }\nexport class BaseService {}\n",
+        )
+        .expect("write base.ts");
+
+        std::fs::write(
+            repo_dir.join("src/core/service.ts"),
+            "import { BaseService, Runner } from './base';\n\
+             import { helper } from '../index';\n\
+             export class AppService extends BaseService implements Runner {\n\
+               run() { return helper(); }\n\
+             }\n",
+        )
+        .expect("write service.ts");
+
+        std::fs::write(
+            repo_dir.join("src/index.ts"),
+            "import React from 'react';\n\
+             export { AppService } from './core/service';\n\
+             export function helper() { return React; }\n\
+             export async function loadPlugin(name: string) { return import(name); }\n",
+        )
+        .expect("write index.ts");
+
+        std::fs::write(
+            repo_dir.join("src/broken.ts"),
+            "export function oops( { return 1; ",
+        )
+        .expect("write broken.ts");
+
+        let db = Database::open_in_memory().expect("open db");
+        let jobs = JobRegistry::default();
+        let repo = db
+            .add_repository(repo_dir.to_str().unwrap(), Some("TS Fixture"))
+            .expect("add repo");
+
+        // 1. Initial index
+        let snap1 = index_repository(&db, &jobs, &repo.id, None).expect("index 1");
+        assert_eq!(snap1.status, SnapshotStatus::Partial); // broken.ts has syntax error
+        assert_eq!(snap1.file_count, 5); // .gitignore + 4 ts files (ignored.ts & node_modules excluded)
+        assert_eq!(snap1.reused_files, 0);
+        assert_eq!(snap1.reparsed_files, 4);
+
+        let graph1 = db.get_snapshot_graph(&snap1.id).expect("get graph 1");
+        assert!(graph1.files.iter().all(|f| !f.relative_path.contains("node_modules")));
+        assert!(graph1.files.iter().all(|f| f.relative_path != "ignored.ts"));
+
+        // Verify relationship types and support levels
+        assert!(graph1.edges.iter().any(|e| {
+            e.relationship_type == RelationshipType::Imports
+                && e.support_level == SupportLevel::ResolvedStatic
+        }));
+        assert!(graph1.edges.iter().any(|e| {
+            e.relationship_type == RelationshipType::Exports
+                && e.support_level == SupportLevel::ResolvedStatic
+        }));
+        assert!(graph1.edges.iter().any(|e| {
+            e.relationship_type == RelationshipType::Extends
+                && e.support_level == SupportLevel::ResolvedStatic
+        }));
+        assert!(graph1.edges.iter().any(|e| {
+            e.relationship_type == RelationshipType::Implements
+                && e.support_level == SupportLevel::ResolvedStatic
+        }));
+        assert!(graph1.edges.iter().any(|e| {
+            e.relationship_type == RelationshipType::DependsOn
+                && e.support_level == SupportLevel::Heuristic
+        }));
+        assert!(!graph1.evidence.is_empty());
+
+        // 2. Repeat indexing deterministically
+        let snap2 = index_repository(&db, &jobs, &repo.id, None).expect("index 2");
+        assert_eq!(snap2.content_fingerprint, snap1.content_fingerprint);
+        assert_eq!(snap2.file_count, snap1.file_count);
+        assert_eq!(snap2.symbol_count, snap1.symbol_count);
+        assert_eq!(snap2.edge_count, snap1.edge_count);
+        assert_eq!(snap2.reused_files, 4);
+        assert_eq!(snap2.reparsed_files, 0);
+
+        // 3. Modify one file -> incremental update reuses 3, reparses 1
+        std::fs::write(
+            repo_dir.join("src/core/base.ts"),
+            "export interface Runner { run(): void; }\nexport class BaseService { id = 1; }\n",
+        )
+        .expect("modify base.ts");
+        let snap3 = index_repository(&db, &jobs, &repo.id, None).expect("index 3");
+        assert_ne!(snap3.content_fingerprint, snap2.content_fingerprint);
+        assert_eq!(snap3.reused_files, 3);
+        assert_eq!(snap3.reparsed_files, 1);
+
+        // 4. Cancel indexing safely -> prior snapshot remains latest good
+        let cancel_token = CancellationToken::default();
+        cancel_token.cancel();
+        let cancelled = index_repository(&db, &jobs, &repo.id, Some(cancel_token));
+        assert!(matches!(cancelled, Err(CoreError::Cancelled)));
+        let latest = db.get_latest_good_snapshot(&repo.id).expect("latest").unwrap();
+        assert_eq!(latest.id, snap3.id);
+
+        // 5. Simulate failure (missing repo dir) -> prior snapshot still valid
+        std::fs::remove_dir_all(&repo_dir).expect("remove repo dir");
+        let failed = index_repository(&db, &jobs, &repo.id, None);
+        assert!(matches!(failed, Err(CoreError::PathNotFound(_))));
+        let still_latest = db.get_latest_good_snapshot(&repo.id).expect("latest").unwrap();
+        assert_eq!(still_latest.id, snap3.id);
+    }
+}
