@@ -1,0 +1,14 @@
+{
+  "name": "codesee-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "pnpm --filter @codesee/app dev",
+    "build": "pnpm --filter @codesee/app build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

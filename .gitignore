@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+apps/codesee-recreation/src-tauri/gen/
