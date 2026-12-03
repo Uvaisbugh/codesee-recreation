@@ -1,5 +1,6 @@
 pub mod db;
 pub mod error;
+pub mod graph_query;
 pub mod indexer;
 pub mod jobs;
 pub mod models;
@@ -20,7 +21,7 @@ mod tests {
     #[test]
     fn fresh_database_migrates_to_current_version() {
         let db = Database::open_in_memory().expect("open in memory");
-        assert_eq!(db.schema_version().expect("version"), 2);
+        assert_eq!(db.schema_version().expect("version"), 3);
     }
 
     #[test]
@@ -251,5 +252,127 @@ mod tests {
         assert!(matches!(failed, Err(CoreError::PathNotFound(_))));
         let still_latest = db.get_latest_good_snapshot(&repo.id).expect("latest").unwrap();
         assert_eq!(still_latest.id, snap3.id);
+    }
+
+    #[test]
+    fn map_projection_search_source_and_saved_map_staleness_work() {
+        use crate::graph_query::{
+            get_node_neighbors, project_repository_map, read_scoped_source, search_entities,
+        };
+        use crate::indexer::index_repository;
+        use crate::models::{MapItemPosition, MapLayoutConfig, MapProjectionRequest};
+
+        let tmp = TempDir::new().expect("tempdir");
+        let repo_dir = tmp.path().join("map-fixture");
+        std::fs::create_dir_all(repo_dir.join("src/a")).expect("mkdir a");
+        std::fs::create_dir_all(repo_dir.join("src/b")).expect("mkdir b");
+
+        std::fs::write(
+            repo_dir.join("src/a/alpha.ts"),
+            "export function alphaFn() { return 42; }\n",
+        )
+        .expect("write alpha");
+        std::fs::write(
+            repo_dir.join("src/b/beta.ts"),
+            "import { alphaFn } from '../a/alpha';\nexport function betaFn() { return alphaFn(); }\n",
+        )
+        .expect("write beta");
+
+        let db = Database::open_in_memory().expect("open db");
+        let jobs = JobRegistry::default();
+        let repo = db
+            .add_repository(repo_dir.to_str().unwrap(), Some("Map Fixture"))
+            .expect("add repo");
+
+        let snap1 = index_repository(&db, &jobs, &repo.id, None).expect("index 1");
+
+        // 1. Default projection shows modules without expanding every file/symbol
+        let proj1 = project_repository_map(
+            &db,
+            &MapProjectionRequest {
+                snapshot_id: snap1.id.clone(),
+                expanded_module_ids: vec![],
+                expanded_file_ids: vec![],
+                relationship_types: None,
+                support_levels: None,
+                max_nodes: Some(50),
+            },
+        )
+        .expect("project 1");
+        assert!(proj1.nodes.iter().all(|n| n.entity_type == "module"));
+        assert!(!proj1.edges.is_empty());
+
+        // 2. Expanding a module reveals its files
+        let mod_a = proj1.nodes.iter().find(|n| n.label == "a").expect("module a");
+        let proj2 = project_repository_map(
+            &db,
+            &MapProjectionRequest {
+                snapshot_id: snap1.id.clone(),
+                expanded_module_ids: vec![mod_a.entity_id.clone()],
+                expanded_file_ids: vec![],
+                relationship_types: None,
+                support_levels: None,
+                max_nodes: Some(50),
+            },
+        )
+        .expect("project 2");
+        assert!(proj2.nodes.iter().any(|n| n.entity_type == "file" && n.label == "alpha.ts"));
+
+        // 3. Search finds symbol and neighbor lookup works
+        let hits = search_entities(&db, &snap1.id, "alphaFn", 10).expect("search");
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].file_path.as_deref(), Some("src/a/alpha.ts"));
+
+        let file_beta_hits = search_entities(&db, &snap1.id, "beta.ts", 10).expect("search beta");
+        let nbrs = get_node_neighbors(&db, &snap1.id, &file_beta_hits[0].node_id).expect("nbrs");
+        assert!(!nbrs.is_empty());
+
+        // 4. Scoped source reader returns line slice and blocks traversal
+        let slice = read_scoped_source(&db, &repo.id, "src/b/beta.ts", Some(2), 5).expect("slice");
+        assert_eq!(slice.lines.len(), 2);
+        assert!(matches!(
+            read_scoped_source(&db, &repo.id, "../outside.ts", Some(1), 5),
+            Err(CoreError::PathOutsideScope(_))
+        ));
+
+        // 5. Save map layout, reload, then re-index to verify stale detection
+        let saved = db
+            .save_code_map(
+                &repo.id,
+                &snap1.id,
+                "Architecture Overview",
+                None,
+                &MapLayoutConfig {
+                    expanded_module_ids: vec![mod_a.entity_id.clone()],
+                    expanded_file_ids: vec![],
+                    viewport_x: 10.0,
+                    viewport_y: 20.0,
+                    viewport_zoom: 1.2,
+                },
+                &[MapItemPosition {
+                    entity_type: "module".to_string(),
+                    entity_id: mod_a.entity_id.clone(),
+                    position_x: 250.0,
+                    position_y: 120.0,
+                    collapsed: false,
+                    pinned: true,
+                }],
+            )
+            .expect("save map");
+        assert!(!saved.is_stale);
+
+        let loaded = db.load_code_map(&saved.id).expect("load map");
+        assert_eq!(loaded.items.len(), 1);
+        assert!(!loaded.is_stale);
+
+        // Re-index -> new snapshot makes old map stale
+        std::fs::write(
+            repo_dir.join("src/a/alpha.ts"),
+            "export function alphaFn() { return 99; }\n",
+        )
+        .expect("modify alpha");
+        let _snap2 = index_repository(&db, &jobs, &repo.id, None).expect("index 2");
+        let reloaded = db.load_code_map(&saved.id).expect("reload map");
+        assert!(reloaded.is_stale);
     }
 }

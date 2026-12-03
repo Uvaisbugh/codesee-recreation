@@ -174,3 +174,113 @@ export interface SnapshotGraph {
   edges: GraphEdgeRecord[];
   evidence: EvidenceRecord[];
 }
+
+export interface MapProjectionRequest {
+  snapshotId: string;
+  expandedModuleIds: string[];
+  expandedFileIds: string[];
+  relationshipTypes?: RelationshipType[] | null;
+  supportLevels?: SupportLevel[] | null;
+  maxNodes?: number | null;
+}
+
+export interface ProjectedNode {
+  id: string;
+  entityType: string;
+  entityId: string;
+  stableKey: string;
+  label: string;
+  subtitle: string | null;
+  parentNodeId: string | null;
+  isExpanded: boolean;
+  childCount: number;
+  positionX: number;
+  positionY: number;
+  filePath: string | null;
+  startLine: number | null;
+  endLine: number | null;
+}
+
+export interface ProjectedEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  relationshipType: RelationshipType;
+  supportLevel: SupportLevel;
+  evidenceId: string | null;
+  evidenceKind: string | null;
+  sourceFilePath: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  aggregatedCount: number;
+}
+
+export interface MapProjection {
+  snapshotId: string;
+  nodes: ProjectedNode[];
+  edges: ProjectedEdge[];
+  truncated: boolean;
+  totalCanonicalNodes: number;
+}
+
+export interface SearchResultItem {
+  nodeId: string;
+  entityType: string;
+  entityId: string;
+  label: string;
+  filePath: string | null;
+  startLine: number | null;
+}
+
+export interface NeighborItem {
+  nodeId: string;
+  label: string;
+  entityType: string;
+  relationshipType: RelationshipType;
+  supportLevel: SupportLevel;
+  direction: "upstream" | "downstream";
+}
+
+export interface SourceLine {
+  lineNumber: number;
+  text: string;
+}
+
+export interface SourceSlice {
+  relativePath: string;
+  language: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  lines: SourceLine[];
+}
+
+export interface MapLayoutConfig {
+  expandedModuleIds: string[];
+  expandedFileIds: string[];
+  viewportX: number;
+  viewportY: number;
+  viewportZoom: number;
+}
+
+export interface MapItemPosition {
+  entityType: string;
+  entityId: string;
+  positionX: number;
+  positionY: number;
+  collapsed: boolean;
+  pinned: boolean;
+}
+
+export interface CodeMapRecord {
+  id: string;
+  repositoryId: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+  snapshotId: string;
+  isStale: boolean;
+  config: MapLayoutConfig;
+  items: MapItemPosition[];
+}

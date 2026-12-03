@@ -7,13 +7,14 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::models::{
-    AppSettings, DiagnosticEntry, DiagnosticLevel, EvidenceRecord, FileEntity, GraphEdgeRecord,
-    GraphNodeRecord, ModuleEntity, RelationshipType, RepositoryRecord, RepositorySettings,
-    RepositoryStatus, SnapshotGraph, SnapshotRecord, SnapshotStatus, SupportLevel, SymbolEntity,
+    AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, EvidenceRecord, FileEntity,
+    GraphEdgeRecord, GraphNodeRecord, MapItemPosition, MapLayoutConfig, ModuleEntity,
+    RelationshipType, RepositoryRecord, RepositorySettings, RepositoryStatus, SnapshotGraph,
+    SnapshotRecord, SnapshotStatus, SupportLevel, SymbolEntity,
 };
 use crate::path_guard::validate_repo_root;
 
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone)]
 pub struct Database {
@@ -212,6 +213,39 @@ impl Database {
                 tx.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                     params![2, Utc::now().to_rfc3339()],
+                )?;
+            }
+            if applied_version < 3 {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS code_maps (
+                        id TEXT PRIMARY KEY,
+                        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL,
+                        description TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+                        map_config_json TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_code_maps_repo
+                        ON code_maps(repository_id, updated_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS map_items (
+                        id TEXT PRIMARY KEY,
+                        map_id TEXT NOT NULL REFERENCES code_maps(id) ON DELETE CASCADE,
+                        entity_type TEXT NOT NULL,
+                        entity_id TEXT NOT NULL,
+                        position_x REAL NOT NULL,
+                        position_y REAL NOT NULL,
+                        collapsed INTEGER NOT NULL DEFAULT 0,
+                        pinned INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_map_items_map
+                        ON map_items(map_id);",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    params![3, Utc::now().to_rfc3339()],
                 )?;
             }
             tx.commit()?;
@@ -851,6 +885,193 @@ impl Database {
             params![repository_id, keep_count as i64],
         )?;
         Ok(affected)
+    }
+
+    pub fn get_snapshot_symbols(&self, snapshot_id: &str) -> Result<Vec<SymbolEntity>, CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, snapshot_id, file_id, stable_key, name, qualified_name, kind,
+                    start_line, start_column, end_line, end_column, signature, visibility
+             FROM symbols WHERE snapshot_id = ?1 ORDER BY start_line ASC, start_column ASC",
+        )?;
+        let rows = stmt.query_map(params![snapshot_id], |row| {
+            Ok(SymbolEntity {
+                id: row.get(0)?,
+                snapshot_id: row.get(1)?,
+                file_id: row.get(2)?,
+                stable_key: row.get(3)?,
+                name: row.get(4)?,
+                qualified_name: row.get(5)?,
+                kind: row.get(6)?,
+                start_line: row.get::<_, i64>(7)? as u32,
+                start_column: row.get::<_, i64>(8)? as u32,
+                end_line: row.get::<_, i64>(9)? as u32,
+                end_column: row.get::<_, i64>(10)? as u32,
+                signature: row.get(11)?,
+                visibility: row.get(12)?,
+            })
+        })?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+        Ok(items)
+    }
+
+    pub fn save_code_map(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+        name: &str,
+        description: Option<&str>,
+        config: &MapLayoutConfig,
+        items: &[MapItemPosition],
+    ) -> Result<CodeMapRecord, CoreError> {
+        let mut conn = self.conn.lock().expect("db mutex poisoned");
+        let tx = conn.transaction()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let config_json = serde_json::to_string(config)?;
+
+        tx.execute(
+            "INSERT INTO code_maps (id, repository_id, name, description, created_at, updated_at, snapshot_id, map_config_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, repository_id, name.trim(), description, now, now, snapshot_id, config_json],
+        )?;
+
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO map_items (id, map_id, entity_type, entity_id, position_x, position_y, collapsed, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for item in items {
+                stmt.execute(params![
+                    Uuid::new_v4().to_string(),
+                    id,
+                    item.entity_type,
+                    item.entity_id,
+                    item.position_x,
+                    item.position_y,
+                    if item.collapsed { 1 } else { 0 },
+                    if item.pinned { 1 } else { 0 },
+                ])?;
+            }
+        }
+        tx.commit()?;
+
+        Ok(CodeMapRecord {
+            id,
+            repository_id: repository_id.to_string(),
+            name: name.trim().to_string(),
+            description: description.map(str::to_string),
+            created_at: now.clone(),
+            updated_at: now,
+            snapshot_id: snapshot_id.to_string(),
+            is_stale: false,
+            config: config.clone(),
+            items: items.to_vec(),
+        })
+    }
+
+    pub fn list_code_maps(&self, repository_id: &str) -> Result<Vec<CodeMapRecord>, CoreError> {
+        let latest_id = self
+            .get_latest_good_snapshot(repository_id)?
+            .map(|s| s.id);
+
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, repository_id, name, description, created_at, updated_at, snapshot_id, map_config_json
+             FROM code_maps WHERE repository_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![repository_id], |row| {
+            let config_json: String = row.get(7)?;
+            let config: MapLayoutConfig = serde_json::from_str(&config_json).unwrap_or_default();
+            let snap_id: String = row.get(6)?;
+            let is_stale = latest_id.as_deref().map(|l| l != snap_id).unwrap_or(true);
+            Ok(CodeMapRecord {
+                id: row.get(0)?,
+                repository_id: row.get(1)?,
+                name: row.get(2)?,
+                description: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+                snapshot_id: snap_id,
+                is_stale,
+                config,
+                items: Vec::new(),
+            })
+        })?;
+        let mut maps = Vec::new();
+        for r in rows {
+            maps.push(r?);
+        }
+        Ok(maps)
+    }
+
+    pub fn load_code_map(&self, map_id: &str) -> Result<CodeMapRecord, CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut map = conn
+            .query_row(
+                "SELECT id, repository_id, name, description, created_at, updated_at, snapshot_id, map_config_json
+                 FROM code_maps WHERE id = ?1",
+                params![map_id],
+                |row| {
+                    let config_json: String = row.get(7)?;
+                    let config: MapLayoutConfig =
+                        serde_json::from_str(&config_json).unwrap_or_default();
+                    Ok(CodeMapRecord {
+                        id: row.get(0)?,
+                        repository_id: row.get(1)?,
+                        name: row.get(2)?,
+                        description: row.get(3)?,
+                        created_at: row.get(4)?,
+                        updated_at: row.get(5)?,
+                        snapshot_id: row.get(6)?,
+                        is_stale: false,
+                        config,
+                        items: Vec::new(),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::SnapshotNotFound(map_id.to_string()))?;
+
+        let latest_id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM snapshots
+                 WHERE repository_id = ?1 AND status IN ('complete', 'partial')
+                 ORDER BY created_at DESC LIMIT 1",
+                params![map.repository_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        map.is_stale = latest_id.as_deref().map(|l| l != map.snapshot_id).unwrap_or(true);
+
+        let mut stmt = conn.prepare(
+            "SELECT entity_type, entity_id, position_x, position_y, collapsed, pinned
+             FROM map_items WHERE map_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![map_id], |row| {
+            Ok(MapItemPosition {
+                entity_type: row.get(0)?,
+                entity_id: row.get(1)?,
+                position_x: row.get(2)?,
+                position_y: row.get(3)?,
+                collapsed: row.get::<_, i64>(4)? != 0,
+                pinned: row.get::<_, i64>(5)? != 0,
+            })
+        })?;
+        for r in rows {
+            map.items.push(r?);
+        }
+
+        Ok(map)
+    }
+
+    pub fn delete_code_map(&self, map_id: &str) -> Result<(), CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute("DELETE FROM code_maps WHERE id = ?1", params![map_id])?;
+        Ok(())
     }
 }
 
