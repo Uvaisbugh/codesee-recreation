@@ -261,11 +261,14 @@ export interface MapLayoutConfig {
   viewportX: number;
   viewportY: number;
   viewportZoom: number;
+  relationshipTypes?: RelationshipType[] | null;
+  supportLevels?: SupportLevel[] | null;
 }
 
 export interface MapItemPosition {
   entityType: string;
   entityId: string;
+  stableKey?: string | null;
   positionX: number;
   positionY: number;
   collapsed: boolean;
@@ -283,4 +286,36 @@ export interface CodeMapRecord {
   isStale: boolean;
   config: MapLayoutConfig;
   items: MapItemPosition[];
+}
+
+export interface TourStepRecord {
+  id: string;
+  tourId: string;
+  position: number;
+  entityType: string;
+  entityStableKey: string;
+  title: string;
+  contentMarkdown: string;
+  filePath: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  isStale: boolean;
+}
+
+export interface TourProgressRecord {
+  tourId: string;
+  lastStepId: string | null;
+  completedStepIds: string[];
+  updatedAt: string;
+}
+
+export interface TourRecord {
+  id: string;
+  repositoryId: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+  steps: TourStepRecord[];
+  progress: TourProgressRecord | null;
 }

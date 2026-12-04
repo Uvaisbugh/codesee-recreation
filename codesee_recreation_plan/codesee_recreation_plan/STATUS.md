@@ -1,7 +1,7 @@
 # Project Status
 
 **Status:** IN PROGRESS  
-**Current phase:** Phase 3 — Automatic maps and exploration (COMPLETE; ready for Phase 4)  
+**Current phase:** Phase 4 — Custom maps and tours (COMPLETE; ready for Phase 5)  
 **Project path:** `apps/codesee-recreation/` (with `crates/codesee-core/` and `packages/shared-types/`)  
 **Last updated:** 2026-12-03
 
@@ -11,7 +11,7 @@
 - [x] Phase 1 — New app foundation
 - [x] Phase 2 — Real indexing and canonical graph
 - [x] Phase 3 — Automatic maps and exploration
-- [ ] Phase 4 — Custom maps and tours
+- [x] Phase 4 — Custom maps and tours
 - [ ] Phase 5 — Git change maps
 - [ ] Phase 6 — Impact analysis
 - [ ] Phase 7 — Documentation and AI
@@ -26,8 +26,8 @@
 | Automatic maps | PHASE 3 COMPLETE | `crates/codesee-core/src/graph_query.rs`, `apps/codesee-recreation/src/MapWorkspace.tsx` (`@xyflow/react`) |
 | Dependency explorer | PHASE 3 COMPLETE | Progressive module/file expansion, search, relationship/support filters, neighbor lookup |
 | Source inspector | PHASE 3 COMPLETE | `read_scoped_source`, line-highlighted preview, `open_in_editor` |
-| Custom maps | IN PROGRESS | Map layout save/load/delete + stale-snapshot detection (`code_maps`, `map_items`, schema v3); editing CRUD in Phase 4 |
-| Onboarding tours | NOT STARTED | Planned for Phase 4 |
+| Custom maps | PHASE 4 COMPLETE | Rename, duplicate, update layout, filter/viewport persistence, stable-key items, stale detection |
+| Onboarding tours | PHASE 4 COMPLETE | `tours`, `tour_steps`, `tour_progress` (schema v4), `TourPanel.tsx`, playback, resume, stale-step repair |
 | Git change maps | NOT STARTED | Planned for Phase 5 |
 | Impact analysis | NOT STARTED | Planned for Phase 6 |
 | Architecture annotations | NOT STARTED | Planned for Phase 7 |
@@ -40,11 +40,11 @@
 | Check | Command | Result | Date |
 |---|---|---|---|
 | Frontend typecheck | `pnpm.cmd run typecheck` | PASS (`packages/shared-types`, `apps/codesee-recreation`) | 2026-12-03 |
-| Frontend build | `pnpm.cmd run build` | PASS (`vite build` 56 modules) | 2026-12-03 |
-| Rust workspace tests | `cargo test --workspace` | PASS (`codesee-core`: 8 passed, 0 failed; `codesee-recreation-desktop` compiled) | 2026-12-03 |
+| Frontend build | `pnpm.cmd run build` | PASS (`vite build` 57 modules) | 2026-12-03 |
+| Rust workspace tests | `cargo test --workspace` | PASS (`codesee-core`: 9 passed, 0 failed; `codesee-recreation-desktop` compiled) | 2026-12-03 |
 
 ## Blockers
-- None. Ready to begin Phase 4 (Custom maps editing CRUD, onboarding tours, progress persistence, and stale-reference repair).
+- None. Ready to begin Phase 5 (Git change maps: ref selector, diff classification, changed-file overlay, module aggregation, diff inspector).
 
 ## Rules
 - Update this file after every phase.

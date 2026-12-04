@@ -6,7 +6,8 @@ use codesee_core::jobs::JobRegistry;
 use codesee_core::models::{
     AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, JobInfo, MapItemPosition,
     MapLayoutConfig, MapProjection, MapProjectionRequest, NeighborItem, RepositoryRecord,
-    SearchResultItem, SnapshotGraph, SnapshotRecord, SourceSlice, SymbolEntity,
+    SearchResultItem, SnapshotGraph, SnapshotRecord, SourceSlice, SymbolEntity, TourProgressRecord,
+    TourRecord,
 };
 use codesee_core::path_guard::{resolve_scoped_path, validate_repo_root};
 use tauri::{Manager, State};
@@ -273,6 +274,212 @@ fn delete_code_map(state: State<'_, AppState>, map_id: String) -> Result<(), Api
         .map_err(|e| ApiError::from(&e))
 }
 
+#[tauri::command]
+fn rename_code_map(
+    state: State<'_, AppState>,
+    map_id: String,
+    name: String,
+    description: Option<String>,
+) -> Result<CodeMapRecord, ApiError> {
+    state
+        .db
+        .rename_code_map(&map_id, &name, description.as_deref())
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn duplicate_code_map(
+    state: State<'_, AppState>,
+    map_id: String,
+    new_name: String,
+) -> Result<CodeMapRecord, ApiError> {
+    state
+        .db
+        .duplicate_code_map(&map_id, &new_name)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn update_code_map_layout(
+    state: State<'_, AppState>,
+    map_id: String,
+    snapshot_id: String,
+    config: MapLayoutConfig,
+    items: Vec<MapItemPosition>,
+) -> Result<CodeMapRecord, ApiError> {
+    state
+        .db
+        .update_code_map_layout(&map_id, &snapshot_id, &config, &items)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn create_tour(
+    state: State<'_, AppState>,
+    repository_id: String,
+    name: String,
+    description: Option<String>,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .create_tour(&repository_id, &name, description.as_deref())
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn list_tours(
+    state: State<'_, AppState>,
+    repository_id: String,
+) -> Result<Vec<TourRecord>, ApiError> {
+    state
+        .db
+        .list_tours(&repository_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn get_tour(state: State<'_, AppState>, tour_id: String) -> Result<TourRecord, ApiError> {
+    state.db.get_tour(&tour_id).map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn rename_tour(
+    state: State<'_, AppState>,
+    tour_id: String,
+    name: String,
+    description: Option<String>,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .rename_tour(&tour_id, &name, description.as_deref())
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn duplicate_tour(
+    state: State<'_, AppState>,
+    tour_id: String,
+    new_name: String,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .duplicate_tour(&tour_id, &new_name)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn delete_tour(state: State<'_, AppState>, tour_id: String) -> Result<(), ApiError> {
+    state
+        .db
+        .delete_tour(&tour_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn add_tour_step(
+    state: State<'_, AppState>,
+    tour_id: String,
+    entity_type: String,
+    entity_stable_key: String,
+    title: String,
+    content_markdown: String,
+    file_path: Option<String>,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .add_tour_step(
+            &tour_id,
+            &entity_type,
+            &entity_stable_key,
+            &title,
+            &content_markdown,
+            file_path.as_deref(),
+            start_line,
+            end_line,
+        )
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn update_tour_step(
+    state: State<'_, AppState>,
+    tour_id: String,
+    step_id: String,
+    title: String,
+    content_markdown: String,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .update_tour_step(&tour_id, &step_id, &title, &content_markdown)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn delete_tour_step(
+    state: State<'_, AppState>,
+    tour_id: String,
+    step_id: String,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .delete_tour_step(&tour_id, &step_id)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn reorder_tour_steps(
+    state: State<'_, AppState>,
+    tour_id: String,
+    ordered_step_ids: Vec<String>,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .reorder_tour_steps(&tour_id, &ordered_step_ids)
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn repair_tour_step(
+    state: State<'_, AppState>,
+    tour_id: String,
+    step_id: String,
+    entity_type: String,
+    entity_stable_key: String,
+    file_path: Option<String>,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<TourRecord, ApiError> {
+    state
+        .db
+        .repair_tour_step(
+            &tour_id,
+            &step_id,
+            &entity_type,
+            &entity_stable_key,
+            file_path.as_deref(),
+            start_line,
+            end_line,
+        )
+        .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn save_tour_progress(
+    state: State<'_, AppState>,
+    tour_id: String,
+    last_step_id: Option<String>,
+    completed_step_ids: Vec<String>,
+) -> Result<TourProgressRecord, ApiError> {
+    state
+        .db
+        .save_tour_progress(&tour_id, last_step_id.as_deref(), &completed_step_ids)
+        .map_err(|e| ApiError::from(&e))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -319,6 +526,21 @@ pub fn run() {
             list_code_maps,
             load_code_map,
             delete_code_map,
+            rename_code_map,
+            duplicate_code_map,
+            update_code_map_layout,
+            create_tour,
+            list_tours,
+            get_tour,
+            rename_tour,
+            duplicate_tour,
+            delete_tour,
+            add_tour_step,
+            update_tour_step,
+            delete_tour_step,
+            reorder_tour_steps,
+            repair_tour_step,
+            save_tour_progress,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

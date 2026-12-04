@@ -16,6 +16,8 @@ import type {
   SnapshotRecord,
   SourceSlice,
   SymbolEntity,
+  TourProgressRecord,
+  TourRecord,
 } from "@codesee/shared-types";
 
 export async function pickRepositoryFolder(): Promise<string | null> {
@@ -152,4 +154,145 @@ export function loadCodeMap(mapId: string): Promise<CodeMapRecord> {
 
 export function deleteCodeMap(mapId: string): Promise<void> {
   return invoke<void>("delete_code_map", { mapId });
+}
+
+export function renameCodeMap(
+  mapId: string,
+  name: string,
+  description?: string | null
+): Promise<CodeMapRecord> {
+  return invoke<CodeMapRecord>("rename_code_map", {
+    mapId,
+    name,
+    description: description ?? null,
+  });
+}
+
+export function duplicateCodeMap(mapId: string, newName: string): Promise<CodeMapRecord> {
+  return invoke<CodeMapRecord>("duplicate_code_map", { mapId, newName });
+}
+
+export function updateCodeMapLayout(params: {
+  mapId: string;
+  snapshotId: string;
+  config: MapLayoutConfig;
+  items: MapItemPosition[];
+}): Promise<CodeMapRecord> {
+  return invoke<CodeMapRecord>("update_code_map_layout", params);
+}
+
+export function createTour(
+  repositoryId: string,
+  name: string,
+  description?: string | null
+): Promise<TourRecord> {
+  return invoke<TourRecord>("create_tour", {
+    repositoryId,
+    name,
+    description: description ?? null,
+  });
+}
+
+export function listTours(repositoryId: string): Promise<TourRecord[]> {
+  return invoke<TourRecord[]>("list_tours", { repositoryId });
+}
+
+export function getTour(tourId: string): Promise<TourRecord> {
+  return invoke<TourRecord>("get_tour", { tourId });
+}
+
+export function renameTour(
+  tourId: string,
+  name: string,
+  description?: string | null
+): Promise<TourRecord> {
+  return invoke<TourRecord>("rename_tour", {
+    tourId,
+    name,
+    description: description ?? null,
+  });
+}
+
+export function duplicateTour(tourId: string, newName: string): Promise<TourRecord> {
+  return invoke<TourRecord>("duplicate_tour", { tourId, newName });
+}
+
+export function deleteTour(tourId: string): Promise<void> {
+  return invoke<void>("delete_tour", { tourId });
+}
+
+export function addTourStep(params: {
+  tourId: string;
+  entityType: string;
+  entityStableKey: string;
+  title: string;
+  contentMarkdown: string;
+  filePath?: string | null;
+  startLine?: number | null;
+  endLine?: number | null;
+}): Promise<TourRecord> {
+  return invoke<TourRecord>("add_tour_step", {
+    tourId: params.tourId,
+    entityType: params.entityType,
+    entityStableKey: params.entityStableKey,
+    title: params.title,
+    contentMarkdown: params.contentMarkdown,
+    filePath: params.filePath ?? null,
+    startLine: params.startLine ?? null,
+    endLine: params.endLine ?? null,
+  });
+}
+
+export function updateTourStep(
+  tourId: string,
+  stepId: string,
+  title: string,
+  contentMarkdown: string
+): Promise<TourRecord> {
+  return invoke<TourRecord>("update_tour_step", {
+    tourId,
+    stepId,
+    title,
+    contentMarkdown,
+  });
+}
+
+export function deleteTourStep(tourId: string, stepId: string): Promise<TourRecord> {
+  return invoke<TourRecord>("delete_tour_step", { tourId, stepId });
+}
+
+export function reorderTourSteps(tourId: string, orderedStepIds: string[]): Promise<TourRecord> {
+  return invoke<TourRecord>("reorder_tour_steps", { tourId, orderedStepIds });
+}
+
+export function repairTourStep(params: {
+  tourId: string;
+  stepId: string;
+  entityType: string;
+  entityStableKey: string;
+  filePath?: string | null;
+  startLine?: number | null;
+  endLine?: number | null;
+}): Promise<TourRecord> {
+  return invoke<TourRecord>("repair_tour_step", {
+    tourId: params.tourId,
+    stepId: params.stepId,
+    entityType: params.entityType,
+    entityStableKey: params.entityStableKey,
+    filePath: params.filePath ?? null,
+    startLine: params.startLine ?? null,
+    endLine: params.endLine ?? null,
+  });
+}
+
+export function saveTourProgress(
+  tourId: string,
+  lastStepId: string | null,
+  completedStepIds: string[]
+): Promise<TourProgressRecord> {
+  return invoke<TourProgressRecord>("save_tour_progress", {
+    tourId,
+    lastStepId,
+    completedStepIds,
+  });
 }

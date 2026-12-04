@@ -486,6 +486,10 @@ pub struct MapLayoutConfig {
     pub viewport_x: f64,
     pub viewport_y: f64,
     pub viewport_zoom: f64,
+    #[serde(default)]
+    pub relationship_types: Option<Vec<RelationshipType>>,
+    #[serde(default)]
+    pub support_levels: Option<Vec<SupportLevel>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,6 +497,8 @@ pub struct MapLayoutConfig {
 pub struct MapItemPosition {
     pub entity_type: String,
     pub entity_id: String,
+    #[serde(default)]
+    pub stable_key: Option<String>,
     pub position_x: f64,
     pub position_y: f64,
     pub collapsed: bool,
@@ -512,4 +518,42 @@ pub struct CodeMapRecord {
     pub is_stale: bool,
     pub config: MapLayoutConfig,
     pub items: Vec<MapItemPosition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TourStepRecord {
+    pub id: String,
+    pub tour_id: String,
+    pub position: usize,
+    pub entity_type: String,
+    pub entity_stable_key: String,
+    pub title: String,
+    pub content_markdown: String,
+    pub file_path: Option<String>,
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+    pub is_stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TourProgressRecord {
+    pub tour_id: String,
+    pub last_step_id: Option<String>,
+    pub completed_step_ids: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TourRecord {
+    pub id: String,
+    pub repository_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub steps: Vec<TourStepRecord>,
+    pub progress: Option<TourProgressRecord>,
 }
