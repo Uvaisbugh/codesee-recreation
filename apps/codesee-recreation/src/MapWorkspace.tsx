@@ -22,17 +22,22 @@ import type {
   SnapshotRecord,
   SourceSlice,
   SupportLevel,
+  TourStepRecord,
 } from "@codesee/shared-types";
+import { TourPanel } from "./TourPanel";
 import {
   deleteCodeMap,
+  duplicateCodeMap,
   getNodeNeighbors,
   listCodeMaps,
   loadCodeMap,
   openInEditor,
   projectMap,
   readSourceFile,
+  renameCodeMap,
   saveCodeMap,
   searchEntities,
+  updateCodeMapLayout,
 } from "./ipc";
 
 interface MapWorkspaceProps {
@@ -304,23 +309,27 @@ export function MapWorkspace({
         return {
           entityType: pn?.entityType ?? "unknown",
           entityId: pn?.entityId ?? fn.id,
+          stableKey: pn?.stableKey ?? null,
           positionX: fn.position.x,
           positionY: fn.position.y,
           collapsed: pn ? !pn.isExpanded : false,
           pinned: true,
         };
       });
+      const config = {
+        expandedModuleIds: expandedModules,
+        expandedFileIds: expandedFiles,
+        viewportX: 0,
+        viewportY: 0,
+        viewportZoom: 1,
+        relationshipTypes: relFilters,
+        supportLevels: supFilters,
+      };
       const saved = await saveCodeMap({
         repositoryId: repository.id,
         snapshotId: snapshot.id,
         name: mapNameInput.trim(),
-        config: {
-          expandedModuleIds: expandedModules,
-          expandedFileIds: expandedFiles,
-          viewportX: 0,
-          viewportY: 0,
-          viewportZoom: 1,
-        },
+        config,
         items,
       });
       setMapNameInput("");
@@ -337,16 +346,77 @@ export function MapWorkspace({
       setActiveMap(loaded);
       setExpandedModules(loaded.config.expandedModuleIds);
       setExpandedFiles(loaded.config.expandedFileIds);
+      if (loaded.config.relationshipTypes) {
+        setRelFilters(loaded.config.relationshipTypes);
+      }
+      if (loaded.config.supportLevels) {
+        setSupFilters(loaded.config.supportLevels);
+      }
       const posMap: Record<string, { x: number; y: number }> = {};
       for (const item of loaded.items) {
         posMap[`${item.entityType}:${item.entityId}`] = {
           x: item.positionX,
           y: item.positionY,
         };
+        if (item.stableKey) {
+          posMap[`key:${item.stableKey}`] = { x: item.positionX, y: item.positionY };
+        }
       }
       setSavedPositions(posMap);
     } catch (err) {
       onError(String(err));
+    }
+  }
+
+  async function handleUpdateActiveMap() {
+    if (!activeMap || !snapshot || !projection) return;
+    try {
+      const items: MapItemPosition[] = flowNodes.map((fn) => {
+        const pn = projection.nodes.find((p) => p.id === fn.id);
+        return {
+          entityType: pn?.entityType ?? "unknown",
+          entityId: pn?.entityId ?? fn.id,
+          stableKey: pn?.stableKey ?? null,
+          positionX: fn.position.x,
+          positionY: fn.position.y,
+          collapsed: pn ? !pn.isExpanded : false,
+          pinned: true,
+        };
+      });
+      const updated = await updateCodeMapLayout({
+        mapId: activeMap.id,
+        snapshotId: snapshot.id,
+        config: {
+          expandedModuleIds: expandedModules,
+          expandedFileIds: expandedFiles,
+          viewportX: 0,
+          viewportY: 0,
+          viewportZoom: 1,
+          relationshipTypes: relFilters,
+          supportLevels: supFilters,
+        },
+        items,
+      });
+      setActiveMap(updated);
+      await refreshSavedMaps();
+    } catch (err) {
+      onError(String(err));
+    }
+  }
+
+  function handleFocusTourStep(step: TourStepRecord) {
+    const match = projection?.nodes.find((n) => n.stableKey === step.entityStableKey);
+    if (match) {
+      void inspectNode(match);
+    } else if (step.filePath) {
+      void readSourceFile(repository.id, step.filePath, step.startLine ?? 1, 20)
+        .then((slice) => {
+          setSelectedNode(null);
+          setSelectedEdge(null);
+          setHighlightLine(step.startLine ?? 1);
+          setSourceSlice(slice);
+        })
+        .catch((e) => onError(String(e)));
     }
   }
 
@@ -474,15 +544,44 @@ export function MapWorkspace({
                       <button
                         type="button"
                         className="mini-list-item"
-                        style={{ flex: 1 }}
+                        style={{
+                          flex: 1,
+                          borderColor: activeMap?.id === m.id ? "var(--accent)" : undefined,
+                        }}
                         onClick={() => void handleLoadMap(m.id)}
                       >
                         {m.name} {m.isStale ? "(stale)" : ""}
                       </button>
                       <button
                         type="button"
+                        className="secondary"
+                        title="Rename map"
+                        onClick={() => {
+                          const nextName = window.prompt("Rename map:", m.name);
+                          if (nextName?.trim()) {
+                            void renameCodeMap(m.id, nextName.trim()).then(refreshSavedMaps);
+                          }
+                        }}
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        title="Duplicate map"
+                        onClick={() =>
+                          void duplicateCodeMap(m.id, `${m.name} (Copy)`).then(refreshSavedMaps)
+                        }
+                      >
+                        ⧉
+                      </button>
+                      <button
+                        type="button"
                         className="danger"
-                        onClick={() => void deleteCodeMap(m.id).then(refreshSavedMaps)}
+                        onClick={() => {
+                          if (activeMap?.id === m.id) setActiveMap(null);
+                          void deleteCodeMap(m.id).then(refreshSavedMaps);
+                        }}
                       >
                         ×
                       </button>
@@ -490,7 +589,24 @@ export function MapWorkspace({
                   ))}
                 </div>
               )}
+              {activeMap && (
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ width: "100%", marginTop: 6 }}
+                  onClick={() => void handleUpdateActiveMap()}
+                >
+                  Update &ldquo;{activeMap.name}&rdquo; Layout
+                </button>
+              )}
             </div>
+
+            <TourPanel
+              repositoryId={repository.id}
+              selectedNode={selectedNode}
+              onFocusStep={handleFocusTourStep}
+              onError={onError}
+            />
           </aside>
 
           <section className="map-canvas">
