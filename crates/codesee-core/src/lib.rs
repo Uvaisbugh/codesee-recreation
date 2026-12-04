@@ -21,7 +21,7 @@ mod tests {
     #[test]
     fn fresh_database_migrates_to_current_version() {
         let db = Database::open_in_memory().expect("open in memory");
-        assert_eq!(db.schema_version().expect("version"), 3);
+        assert_eq!(db.schema_version().expect("version"), 4);
     }
 
     #[test]
@@ -348,10 +348,13 @@ mod tests {
                     viewport_x: 10.0,
                     viewport_y: 20.0,
                     viewport_zoom: 1.2,
+                    relationship_types: None,
+                    support_levels: None,
                 },
                 &[MapItemPosition {
                     entity_type: "module".to_string(),
                     entity_id: mod_a.entity_id.clone(),
+                    stable_key: None,
                     position_x: 250.0,
                     position_y: 120.0,
                     collapsed: false,
@@ -374,5 +377,135 @@ mod tests {
         let _snap2 = index_repository(&db, &jobs, &repo.id, None).expect("index 2");
         let reloaded = db.load_code_map(&saved.id).expect("reload map");
         assert!(reloaded.is_stale);
+    }
+
+    #[test]
+    fn custom_maps_and_tours_survive_restart_and_repair_stale_steps() {
+        use crate::indexer::index_repository;
+        use crate::models::{MapItemPosition, MapLayoutConfig, RelationshipType};
+
+        let tmp = TempDir::new().expect("tempdir");
+        let db_path = tmp.path().join("phase4.db");
+        let repo_dir = tmp.path().join("tour-fixture");
+        std::fs::create_dir_all(repo_dir.join("src")).expect("mkdir src");
+        std::fs::write(repo_dir.join("src/entry.ts"), "export function main() {}\n").expect("write entry");
+        std::fs::write(repo_dir.join("src/legacy.ts"), "export function oldFn() {}\n").expect("write legacy");
+
+        let (repo_id, map_id, tour_id, step_legacy_id) = {
+            let db = Database::open(&db_path).expect("open db");
+            let jobs = JobRegistry::default();
+            let repo = db
+                .add_repository(repo_dir.to_str().unwrap(), Some("Tour Fixture"))
+                .expect("add repo");
+            let snap1 = index_repository(&db, &jobs, &repo.id, None).expect("index 1");
+
+            // Custom map CRUD: save, rename, duplicate, update layout
+            let saved = db
+                .save_code_map(
+                    &repo.id,
+                    &snap1.id,
+                    "Initial Map",
+                    None,
+                    &MapLayoutConfig {
+                        expanded_module_ids: vec![],
+                        expanded_file_ids: vec![],
+                        viewport_x: 5.0,
+                        viewport_y: 10.0,
+                        viewport_zoom: 1.5,
+                        relationship_types: Some(vec![RelationshipType::Imports]),
+                        support_levels: None,
+                    },
+                    &[MapItemPosition {
+                        entity_type: "file".to_string(),
+                        entity_id: "f1".to_string(),
+                        stable_key: Some("src/entry.ts".to_string()),
+                        position_x: 100.0,
+                        position_y: 200.0,
+                        collapsed: false,
+                        pinned: true,
+                    }],
+                )
+                .expect("save map");
+            let renamed = db.rename_code_map(&saved.id, "Core Map", Some("Updated")).expect("rename");
+            assert_eq!(renamed.name, "Core Map");
+            let dup = db.duplicate_code_map(&renamed.id, "Core Map Copy").expect("dup");
+            assert_eq!(dup.items.len(), 1);
+
+            // Tour CRUD: create, add 2 steps, reorder, save progress
+            let tour = db.create_tour(&repo.id, "Onboarding", Some("Start here")).expect("create tour");
+            let tour = db
+                .add_tour_step(
+                    &tour.id,
+                    "file",
+                    "src/legacy.ts",
+                    "Legacy Step",
+                    "Old entry",
+                    Some("src/legacy.ts"),
+                    Some(1),
+                    Some(1),
+                )
+                .expect("add step 1");
+            let tour = db
+                .add_tour_step(
+                    &tour.id,
+                    "file",
+                    "src/entry.ts",
+                    "Entry Step",
+                    "Main entry",
+                    Some("src/entry.ts"),
+                    Some(1),
+                    Some(1),
+                )
+                .expect("add step 2");
+
+            let legacy_id = tour.steps[0].id.clone();
+            let entry_id = tour.steps[1].id.clone();
+            let reordered = db
+                .reorder_tour_steps(&tour.id, &[entry_id.clone(), legacy_id.clone()])
+                .expect("reorder");
+            assert_eq!(reordered.steps[0].id, entry_id);
+
+            db.save_tour_progress(&tour.id, Some(&entry_id), &[entry_id.clone()])
+                .expect("save progress");
+
+            (repo.id, renamed.id, tour.id, legacy_id)
+        };
+
+        // Reopen DB from disk (simulating restart) and delete legacy.ts + re-index
+        std::fs::remove_file(repo_dir.join("src/legacy.ts")).expect("delete legacy.ts");
+        let reopened = Database::open(&db_path).expect("reopen db");
+        let jobs = JobRegistry::default();
+        let _snap2 = index_repository(&reopened, &jobs, &repo_id, None).expect("index 2");
+
+        let loaded_map = reopened.load_code_map(&map_id).expect("load map");
+        assert_eq!(loaded_map.config.relationship_types, Some(vec![RelationshipType::Imports]));
+
+        let loaded_tour = reopened.get_tour(&tour_id).expect("get tour");
+        assert!(loaded_tour.progress.is_some());
+        let stale_step = loaded_tour
+            .steps
+            .iter()
+            .find(|s| s.id == step_legacy_id)
+            .expect("find legacy step");
+        assert!(stale_step.is_stale);
+
+        // Repair stale step to point to src/entry.ts
+        let repaired = reopened
+            .repair_tour_step(
+                &tour_id,
+                &step_legacy_id,
+                "file",
+                "src/entry.ts",
+                Some("src/entry.ts"),
+                Some(1),
+                Some(1),
+            )
+            .expect("repair");
+        let fixed_step = repaired
+            .steps
+            .iter()
+            .find(|s| s.id == step_legacy_id)
+            .expect("find repaired step");
+        assert!(!fixed_step.is_stale);
     }
 }

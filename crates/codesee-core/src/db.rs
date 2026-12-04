@@ -10,11 +10,12 @@ use crate::models::{
     AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, EvidenceRecord, FileEntity,
     GraphEdgeRecord, GraphNodeRecord, MapItemPosition, MapLayoutConfig, ModuleEntity,
     RelationshipType, RepositoryRecord, RepositorySettings, RepositoryStatus, SnapshotGraph,
-    SnapshotRecord, SnapshotStatus, SupportLevel, SymbolEntity,
+    SnapshotRecord, SnapshotStatus, SupportLevel, SymbolEntity, TourProgressRecord, TourRecord,
+    TourStepRecord,
 };
 use crate::path_guard::validate_repo_root;
 
-const CURRENT_SCHEMA_VERSION: i64 = 3;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone)]
 pub struct Database {
@@ -246,6 +247,46 @@ impl Database {
                 tx.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                     params![3, Utc::now().to_rfc3339()],
+                )?;
+            }
+            if applied_version < 4 {
+                tx.execute_batch(
+                    "ALTER TABLE map_items ADD COLUMN stable_key TEXT;
+
+                    CREATE TABLE IF NOT EXISTS tours (
+                        id TEXT PRIMARY KEY,
+                        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL,
+                        description TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_tours_repo
+                        ON tours(repository_id, updated_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS tour_steps (
+                        id TEXT PRIMARY KEY,
+                        tour_id TEXT NOT NULL REFERENCES tours(id) ON DELETE CASCADE,
+                        position INTEGER NOT NULL,
+                        entity_type TEXT NOT NULL,
+                        entity_stable_key TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        content_markdown TEXT NOT NULL,
+                        source_reference_json TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_tour_steps_tour
+                        ON tour_steps(tour_id, position ASC);
+
+                    CREATE TABLE IF NOT EXISTS tour_progress (
+                        tour_id TEXT PRIMARY KEY REFERENCES tours(id) ON DELETE CASCADE,
+                        last_step_id TEXT,
+                        completed_steps_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );",
+                )?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    params![4, Utc::now().to_rfc3339()],
                 )?;
             }
             tx.commit()?;
@@ -941,8 +982,8 @@ impl Database {
 
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO map_items (id, map_id, entity_type, entity_id, position_x, position_y, collapsed, pinned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO map_items (id, map_id, entity_type, entity_id, stable_key, position_x, position_y, collapsed, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for item in items {
                 stmt.execute(params![
@@ -950,6 +991,7 @@ impl Database {
                     id,
                     item.entity_type,
                     item.entity_id,
+                    item.stable_key,
                     item.position_x,
                     item.position_y,
                     if item.collapsed { 1 } else { 0 },
@@ -1048,17 +1090,18 @@ impl Database {
         map.is_stale = latest_id.as_deref().map(|l| l != map.snapshot_id).unwrap_or(true);
 
         let mut stmt = conn.prepare(
-            "SELECT entity_type, entity_id, position_x, position_y, collapsed, pinned
+            "SELECT entity_type, entity_id, stable_key, position_x, position_y, collapsed, pinned
              FROM map_items WHERE map_id = ?1",
         )?;
         let rows = stmt.query_map(params![map_id], |row| {
             Ok(MapItemPosition {
                 entity_type: row.get(0)?,
                 entity_id: row.get(1)?,
-                position_x: row.get(2)?,
-                position_y: row.get(3)?,
-                collapsed: row.get::<_, i64>(4)? != 0,
-                pinned: row.get::<_, i64>(5)? != 0,
+                stable_key: row.get(2)?,
+                position_x: row.get(3)?,
+                position_y: row.get(4)?,
+                collapsed: row.get::<_, i64>(5)? != 0,
+                pinned: row.get::<_, i64>(6)? != 0,
             })
         })?;
         for r in rows {
@@ -1073,6 +1116,431 @@ impl Database {
         conn.execute("DELETE FROM code_maps WHERE id = ?1", params![map_id])?;
         Ok(())
     }
+
+    pub fn rename_code_map(&self, map_id: &str, name: &str, description: Option<&str>) -> Result<CodeMapRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let now = Utc::now().to_rfc3339();
+            let affected = conn.execute(
+                "UPDATE code_maps SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+                params![name.trim(), description, now, map_id],
+            )?;
+            if affected == 0 {
+                return Err(CoreError::SnapshotNotFound(map_id.to_string()));
+            }
+        }
+        self.load_code_map(map_id)
+    }
+
+    pub fn duplicate_code_map(&self, map_id: &str, new_name: &str) -> Result<CodeMapRecord, CoreError> {
+        let orig = self.load_code_map(map_id)?;
+        self.save_code_map(
+            &orig.repository_id,
+            &orig.snapshot_id,
+            new_name,
+            orig.description.as_deref(),
+            &orig.config,
+            &orig.items,
+        )
+    }
+
+    pub fn update_code_map_layout(
+        &self,
+        map_id: &str,
+        snapshot_id: &str,
+        config: &MapLayoutConfig,
+        items: &[MapItemPosition],
+    ) -> Result<CodeMapRecord, CoreError> {
+        {
+            let mut conn = self.conn.lock().expect("db mutex poisoned");
+            let tx = conn.transaction()?;
+            let now = Utc::now().to_rfc3339();
+            let config_json = serde_json::to_string(config)?;
+            let affected = tx.execute(
+                "UPDATE code_maps SET snapshot_id = ?1, map_config_json = ?2, updated_at = ?3 WHERE id = ?4",
+                params![snapshot_id, config_json, now, map_id],
+            )?;
+            if affected == 0 {
+                return Err(CoreError::SnapshotNotFound(map_id.to_string()));
+            }
+            tx.execute("DELETE FROM map_items WHERE map_id = ?1", params![map_id])?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO map_items (id, map_id, entity_type, entity_id, stable_key, position_x, position_y, collapsed, pinned)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                )?;
+                for item in items {
+                    stmt.execute(params![
+                        Uuid::new_v4().to_string(),
+                        map_id,
+                        item.entity_type,
+                        item.entity_id,
+                        item.stable_key,
+                        item.position_x,
+                        item.position_y,
+                        if item.collapsed { 1 } else { 0 },
+                        if item.pinned { 1 } else { 0 },
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        }
+        self.load_code_map(map_id)
+    }
+
+    pub fn create_tour(
+        &self,
+        repository_id: &str,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<TourRecord, CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO tours (id, repository_id, name, description, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, repository_id, name.trim(), description, now, now],
+        )?;
+        Ok(TourRecord {
+            id,
+            repository_id: repository_id.to_string(),
+            name: name.trim().to_string(),
+            description: description.map(str::to_string),
+            created_at: now.clone(),
+            updated_at: now,
+            steps: Vec::new(),
+            progress: None,
+        })
+    }
+
+    pub fn list_tours(&self, repository_id: &str) -> Result<Vec<TourRecord>, CoreError> {
+        let tour_ids: Vec<String> = {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tours WHERE repository_id = ?1 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map(params![repository_id], |row| row.get(0))?;
+            let mut ids = Vec::new();
+            for r in rows {
+                ids.push(r?);
+            }
+            ids
+        };
+        let mut tours = Vec::with_capacity(tour_ids.len());
+        for tid in tour_ids {
+            tours.push(self.get_tour(&tid)?);
+        }
+        Ok(tours)
+    }
+
+    pub fn get_tour(&self, tour_id: &str) -> Result<TourRecord, CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut tour = conn
+            .query_row(
+                "SELECT id, repository_id, name, description, created_at, updated_at
+                 FROM tours WHERE id = ?1",
+                params![tour_id],
+                |row| {
+                    Ok(TourRecord {
+                        id: row.get(0)?,
+                        repository_id: row.get(1)?,
+                        name: row.get(2)?,
+                        description: row.get(3)?,
+                        created_at: row.get(4)?,
+                        updated_at: row.get(5)?,
+                        steps: Vec::new(),
+                        progress: None,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::SnapshotNotFound(tour_id.to_string()))?;
+
+        // Build stable key set from latest good snapshot for stale-reference detection.
+        let latest_snap_id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM snapshots
+                 WHERE repository_id = ?1 AND status IN ('complete', 'partial')
+                 ORDER BY created_at DESC LIMIT 1",
+                params![tour.repository_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let mut valid_keys = std::collections::HashSet::<String>::new();
+        if let Some(ref sid) = latest_snap_id {
+            for query in [
+                "SELECT stable_key FROM modules WHERE snapshot_id = ?1",
+                "SELECT relative_path FROM files WHERE snapshot_id = ?1",
+                "SELECT stable_key FROM symbols WHERE snapshot_id = ?1",
+            ] {
+                let mut stmt = conn.prepare(query)?;
+                let rows = stmt.query_map(params![sid], |row| row.get::<_, String>(0))?;
+                for r in rows {
+                    valid_keys.insert(r?);
+                }
+            }
+        }
+
+        let mut step_stmt = conn.prepare(
+            "SELECT id, tour_id, position, entity_type, entity_stable_key, title, content_markdown, source_reference_json
+             FROM tour_steps WHERE tour_id = ?1 ORDER BY position ASC",
+        )?;
+        let step_rows = step_stmt.query_map(params![tour_id], |row| {
+            let stable_key: String = row.get(4)?;
+            let src_json: Option<String> = row.get(7)?;
+            let (file_path, start_line, end_line) = parse_source_ref(src_json.as_deref());
+            let is_stale = latest_snap_id.is_some() && !valid_keys.contains(&stable_key);
+            Ok(TourStepRecord {
+                id: row.get(0)?,
+                tour_id: row.get(1)?,
+                position: row.get::<_, i64>(2)? as usize,
+                entity_type: row.get(3)?,
+                entity_stable_key: stable_key,
+                title: row.get(5)?,
+                content_markdown: row.get(6)?,
+                file_path,
+                start_line,
+                end_line,
+                is_stale,
+            })
+        })?;
+        for r in step_rows {
+            tour.steps.push(r?);
+        }
+
+        tour.progress = conn
+            .query_row(
+                "SELECT tour_id, last_step_id, completed_steps_json, updated_at
+                 FROM tour_progress WHERE tour_id = ?1",
+                params![tour_id],
+                |row| {
+                    let completed_json: String = row.get(2)?;
+                    let completed_step_ids: Vec<String> =
+                        serde_json::from_str(&completed_json).unwrap_or_default();
+                    Ok(TourProgressRecord {
+                        tour_id: row.get(0)?,
+                        last_step_id: row.get(1)?,
+                        completed_step_ids,
+                        updated_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        Ok(tour)
+    }
+
+    pub fn rename_tour(
+        &self,
+        tour_id: &str,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<TourRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let now = Utc::now().to_rfc3339();
+            let affected = conn.execute(
+                "UPDATE tours SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+                params![name.trim(), description, now, tour_id],
+            )?;
+            if affected == 0 {
+                return Err(CoreError::SnapshotNotFound(tour_id.to_string()));
+            }
+        }
+        self.get_tour(tour_id)
+    }
+
+    pub fn duplicate_tour(&self, tour_id: &str, new_name: &str) -> Result<TourRecord, CoreError> {
+        let orig = self.get_tour(tour_id)?;
+        let created = self.create_tour(&orig.repository_id, new_name, orig.description.as_deref())?;
+        for step in orig.steps {
+            self.add_tour_step(
+                &created.id,
+                &step.entity_type,
+                &step.entity_stable_key,
+                &step.title,
+                &step.content_markdown,
+                step.file_path.as_deref(),
+                step.start_line,
+                step.end_line,
+            )?;
+        }
+        self.get_tour(&created.id)
+    }
+
+    pub fn delete_tour(&self, tour_id: &str) -> Result<(), CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute("DELETE FROM tours WHERE id = ?1", params![tour_id])?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_tour_step(
+        &self,
+        tour_id: &str,
+        entity_type: &str,
+        entity_stable_key: &str,
+        title: &str,
+        content_markdown: &str,
+        file_path: Option<&str>,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+    ) -> Result<TourRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let next_pos: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM tour_steps WHERE tour_id = ?1",
+                params![tour_id],
+                |row| row.get(0),
+            )?;
+            let src_json = serde_json::json!({
+                "filePath": file_path,
+                "startLine": start_line,
+                "endLine": end_line,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO tour_steps (id, tour_id, position, entity_type, entity_stable_key, title, content_markdown, source_reference_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    tour_id,
+                    next_pos,
+                    entity_type,
+                    entity_stable_key,
+                    title.trim(),
+                    content_markdown,
+                    src_json
+                ],
+            )?;
+            conn.execute(
+                "UPDATE tours SET updated_at = ?1 WHERE id = ?2",
+                params![Utc::now().to_rfc3339(), tour_id],
+            )?;
+        }
+        self.get_tour(tour_id)
+    }
+
+    pub fn update_tour_step(
+        &self,
+        tour_id: &str,
+        step_id: &str,
+        title: &str,
+        content_markdown: &str,
+    ) -> Result<TourRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            conn.execute(
+                "UPDATE tour_steps SET title = ?1, content_markdown = ?2 WHERE id = ?3 AND tour_id = ?4",
+                params![title.trim(), content_markdown, step_id, tour_id],
+            )?;
+            conn.execute(
+                "UPDATE tours SET updated_at = ?1 WHERE id = ?2",
+                params![Utc::now().to_rfc3339(), tour_id],
+            )?;
+        }
+        self.get_tour(tour_id)
+    }
+
+    pub fn delete_tour_step(&self, tour_id: &str, step_id: &str) -> Result<TourRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            conn.execute(
+                "DELETE FROM tour_steps WHERE id = ?1 AND tour_id = ?2",
+                params![step_id, tour_id],
+            )?;
+        }
+        self.get_tour(tour_id)
+    }
+
+    pub fn reorder_tour_steps(&self, tour_id: &str, ordered_step_ids: &[String]) -> Result<TourRecord, CoreError> {
+        {
+            let mut conn = self.conn.lock().expect("db mutex poisoned");
+            let tx = conn.transaction()?;
+            for (idx, step_id) in ordered_step_ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE tour_steps SET position = ?1 WHERE id = ?2 AND tour_id = ?3",
+                    params![idx as i64, step_id, tour_id],
+                )?;
+            }
+            tx.execute(
+                "UPDATE tours SET updated_at = ?1 WHERE id = ?2",
+                params![Utc::now().to_rfc3339(), tour_id],
+            )?;
+            tx.commit()?;
+        }
+        self.get_tour(tour_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn repair_tour_step(
+        &self,
+        tour_id: &str,
+        step_id: &str,
+        entity_type: &str,
+        entity_stable_key: &str,
+        file_path: Option<&str>,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+    ) -> Result<TourRecord, CoreError> {
+        {
+            let conn = self.conn.lock().expect("db mutex poisoned");
+            let src_json = serde_json::json!({
+                "filePath": file_path,
+                "startLine": start_line,
+                "endLine": end_line,
+            })
+            .to_string();
+            conn.execute(
+                "UPDATE tour_steps
+                 SET entity_type = ?1, entity_stable_key = ?2, source_reference_json = ?3
+                 WHERE id = ?4 AND tour_id = ?5",
+                params![entity_type, entity_stable_key, src_json, step_id, tour_id],
+            )?;
+        }
+        self.get_tour(tour_id)
+    }
+
+    pub fn save_tour_progress(
+        &self,
+        tour_id: &str,
+        last_step_id: Option<&str>,
+        completed_step_ids: &[String],
+    ) -> Result<TourProgressRecord, CoreError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let now = Utc::now().to_rfc3339();
+        let completed_json = serde_json::to_string(completed_step_ids)?;
+        conn.execute(
+            "INSERT INTO tour_progress (tour_id, last_step_id, completed_steps_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(tour_id) DO UPDATE SET
+               last_step_id = excluded.last_step_id,
+               completed_steps_json = excluded.completed_steps_json,
+               updated_at = excluded.updated_at",
+            params![tour_id, last_step_id, completed_json, now],
+        )?;
+        Ok(TourProgressRecord {
+            tour_id: tour_id.to_string(),
+            last_step_id: last_step_id.map(str::to_string),
+            completed_step_ids: completed_step_ids.to_vec(),
+            updated_at: now,
+        })
+    }
+}
+
+fn parse_source_ref(raw: Option<&str>) -> (Option<String>, Option<u32>, Option<u32>) {
+    let Some(s) = raw else {
+        return (None, None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(s) else {
+        return (None, None, None);
+    };
+    let fp = val.get("filePath").and_then(|v| v.as_str()).map(str::to_string);
+    let sl = val.get("startLine").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let el = val.get("endLine").and_then(|v| v.as_u64()).map(|n| n as u32);
+    (fp, sl, el)
 }
 
 fn row_to_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {
