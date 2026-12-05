@@ -1,13 +1,14 @@
 use codesee_core::db::Database;
 use codesee_core::error::ApiError;
+use codesee_core::git_diff;
 use codesee_core::graph_query;
 use codesee_core::indexer;
 use codesee_core::jobs::JobRegistry;
 use codesee_core::models::{
-    AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, JobInfo, MapItemPosition,
-    MapLayoutConfig, MapProjection, MapProjectionRequest, NeighborItem, RepositoryRecord,
-    SearchResultItem, SnapshotGraph, SnapshotRecord, SourceSlice, SymbolEntity, TourProgressRecord,
-    TourRecord,
+    AppSettings, CodeMapRecord, DiagnosticEntry, DiagnosticLevel, FileDiffPreview,
+    GitChangeComparison, GitRepoStatus, JobInfo, MapItemPosition, MapLayoutConfig, MapProjection,
+    MapProjectionRequest, NeighborItem, RepositoryRecord, SearchResultItem, SnapshotGraph,
+    SnapshotRecord, SourceSlice, SymbolEntity, TourProgressRecord, TourRecord,
 };
 use codesee_core::path_guard::{resolve_scoped_path, validate_repo_root};
 use tauri::{Manager, State};
@@ -480,6 +481,51 @@ fn save_tour_progress(
         .map_err(|e| ApiError::from(&e))
 }
 
+#[tauri::command]
+fn get_git_repo_status(
+    state: State<'_, AppState>,
+    repository_id: String,
+) -> Result<GitRepoStatus, ApiError> {
+    git_diff::get_git_repo_status(&state.db, &repository_id).map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn compare_git_refs(
+    state: State<'_, AppState>,
+    repository_id: String,
+    snapshot_id: Option<String>,
+    base_ref: String,
+    target_ref: String,
+) -> Result<GitChangeComparison, ApiError> {
+    git_diff::compare_git_refs(
+        &state.db,
+        &repository_id,
+        snapshot_id.as_deref(),
+        &base_ref,
+        &target_ref,
+        None,
+    )
+    .map_err(|e| ApiError::from(&e))
+}
+
+#[tauri::command]
+fn get_file_diff(
+    state: State<'_, AppState>,
+    repository_id: String,
+    base_ref: String,
+    target_ref: String,
+    relative_path: String,
+) -> Result<FileDiffPreview, ApiError> {
+    git_diff::get_file_diff(
+        &state.db,
+        &repository_id,
+        &base_ref,
+        &target_ref,
+        &relative_path,
+    )
+    .map_err(|e| ApiError::from(&e))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -541,6 +587,9 @@ pub fn run() {
             reorder_tour_steps,
             repair_tour_step,
             save_tour_progress,
+            get_git_repo_status,
+            compare_git_refs,
+            get_file_diff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

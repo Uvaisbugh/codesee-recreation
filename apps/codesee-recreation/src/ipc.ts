@@ -18,6 +18,9 @@ import type {
   SymbolEntity,
   TourProgressRecord,
   TourRecord,
+  GitRepoStatus,
+  GitChangeComparison,
+  FileDiffPreview,
 } from "@codesee/shared-types";
 
 export async function pickRepositoryFolder(): Promise<string | null> {
@@ -295,4 +298,31 @@ export function saveTourProgress(
     lastStepId,
     completedStepIds,
   });
+}
+
+export function getGitRepoStatus(repositoryId: string): Promise<GitRepoStatus> {
+  return invoke<GitRepoStatus>("get_git_repo_status", { repositoryId });
+}
+
+export function compareGitRefs(params: {
+  repositoryId: string;
+  snapshotId?: string | null;
+  baseRef: string;
+  targetRef: string;
+}): Promise<GitChangeComparison> {
+  return invoke<GitChangeComparison>("compare_git_refs", {
+    repositoryId: params.repositoryId,
+    snapshotId: params.snapshotId ?? null,
+    baseRef: params.baseRef,
+    targetRef: params.targetRef,
+  });
+}
+
+export function getFileDiff(params: {
+  repositoryId: string;
+  baseRef: string;
+  targetRef: string;
+  relativePath: string;
+}): Promise<FileDiffPreview> {
+  return invoke<FileDiffPreview>("get_file_diff", params);
 }
