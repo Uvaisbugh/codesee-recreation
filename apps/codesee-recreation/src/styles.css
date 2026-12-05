@@ -225,6 +225,10 @@ body {
   border-style: dashed;
 }
 
+.rf-node-changed {
+  box-shadow: 0 0 0 2px #f59e0b;
+}
+
 .rf-node-header {
   display: flex;
   justify-content: space-between;

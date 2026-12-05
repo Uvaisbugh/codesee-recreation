@@ -557,3 +557,79 @@ pub struct TourRecord {
     pub steps: Vec<TourStepRecord>,
     pub progress: Option<TourProgressRecord>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRefItem {
+    pub name: String,
+    pub ref_kind: String,
+    pub commit_oid: String,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepoStatus {
+    pub is_git_repo: bool,
+    pub head_ref: Option<String>,
+    pub head_oid: Option<String>,
+    pub is_shallow: bool,
+    pub dirty_count: usize,
+    pub refs: Vec<GitRefItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FileChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFileItem {
+    pub relative_path: String,
+    pub old_path: Option<String>,
+    pub change_kind: FileChangeKind,
+    pub is_binary: bool,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub canonical_file_id: Option<String>,
+    pub canonical_node_id: Option<String>,
+    pub module_id: Option<String>,
+    pub module_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleChangeSummary {
+    pub module_id: String,
+    pub module_node_id: String,
+    pub root_path: String,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChangeComparison {
+    pub base_ref: String,
+    pub target_ref: String,
+    pub is_shallow: bool,
+    pub files: Vec<ChangedFileItem>,
+    pub modules: Vec<ModuleChangeSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffPreview {
+    pub relative_path: String,
+    pub base_ref: String,
+    pub target_ref: String,
+    pub is_binary: bool,
+    pub diff_text: String,
+}

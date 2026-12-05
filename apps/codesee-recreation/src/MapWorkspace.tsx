@@ -11,6 +11,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import type {
   CodeMapRecord,
+  FileDiffPreview,
+  GitChangeComparison,
   MapItemPosition,
   MapProjection,
   NeighborItem,
@@ -24,6 +26,7 @@ import type {
   SupportLevel,
   TourStepRecord,
 } from "@codesee/shared-types";
+import { GitChangesPanel } from "./GitChangesPanel";
 import { TourPanel } from "./TourPanel";
 import {
   deleteCodeMap,
@@ -89,6 +92,8 @@ export function MapWorkspace({
   const [savedMaps, setSavedMaps] = useState<CodeMapRecord[]>([]);
   const [mapNameInput, setMapNameInput] = useState("");
   const [activeMap, setActiveMap] = useState<CodeMapRecord | null>(null);
+  const [gitComparison, setGitComparison] = useState<GitChangeComparison | null>(null);
+  const [diffPreview, setDiffPreview] = useState<FileDiffPreview | null>(null);
 
   const refreshSavedMaps = useCallback(async () => {
     try {
@@ -148,6 +153,15 @@ export function MapWorkspace({
     }
     setFlowNodes((prev) => {
       const existingPos = new Map(prev.map((n) => [n.id, n.position]));
+      const changedNodeIds = new Set<string>();
+      if (gitComparison) {
+        for (const f of gitComparison.files) {
+          if (f.canonicalNodeId) changedNodeIds.add(f.canonicalNodeId);
+        }
+        for (const m of gitComparison.modules) {
+          changedNodeIds.add(m.moduleNodeId);
+        }
+      }
       return projection.nodes.map((pn) => {
         const pos =
           savedPositions[`${pn.entityType}:${pn.entityId}`] ??
@@ -157,15 +171,21 @@ export function MapWorkspace({
           };
         const canExpand =
           (pn.entityType === "module" || pn.entityType === "file") && pn.childCount > 0;
+        const isChanged = changedNodeIds.has(pn.id);
 
         return {
           id: pn.id,
           position: pos,
           data: {
             label: (
-              <div className={`rf-node rf-node-${pn.entityType}`}>
+              <div
+                className={`rf-node rf-node-${pn.entityType}${isChanged ? " rf-node-changed" : ""}`}
+              >
                 <div className="rf-node-header">
-                  <span className="rf-node-kind">{pn.entityType}</span>
+                  <span className="rf-node-kind">
+                    {pn.entityType}
+                    {isChanged ? " · changed" : ""}
+                  </span>
                   {canExpand && (
                     <button
                       type="button"
@@ -196,7 +216,7 @@ export function MapWorkspace({
         };
       });
     });
-  }, [projection, savedPositions, toggleModuleExpand, toggleFileExpand]);
+  }, [projection, savedPositions, gitComparison, toggleModuleExpand, toggleFileExpand]);
 
   const flowEdges: Edge[] = useMemo(() => {
     if (!projection) return [];
@@ -607,6 +627,14 @@ export function MapWorkspace({
               onFocusStep={handleFocusTourStep}
               onError={onError}
             />
+
+            <GitChangesPanel
+              repositoryId={repository.id}
+              snapshotId={snapshot.id}
+              onComparisonChange={setGitComparison}
+              onSelectDiff={setDiffPreview}
+              onError={onError}
+            />
           </aside>
 
           <section className="map-canvas">
@@ -739,6 +767,19 @@ export function MapWorkspace({
                     </div>
                   ))}
                 </pre>
+              </div>
+            )}
+
+            {diffPreview && (
+              <div className="panel-section">
+                <h4>
+                  Diff: {diffPreview.relativePath} ({diffPreview.baseRef} → {diffPreview.targetRef})
+                </h4>
+                {diffPreview.isBinary ? (
+                  <p className="muted">Binary file changed.</p>
+                ) : (
+                  <pre className="source-preview">{diffPreview.diffText || "No textual diff."}</pre>
+                )}
               </div>
             )}
           </aside>

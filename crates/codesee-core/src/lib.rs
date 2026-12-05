@@ -1,5 +1,6 @@
 pub mod db;
 pub mod error;
+pub mod git_diff;
 pub mod graph_query;
 pub mod indexer;
 pub mod jobs;
@@ -507,5 +508,109 @@ mod tests {
             .find(|s| s.id == step_legacy_id)
             .expect("find repaired step");
         assert!(!fixed_step.is_stale);
+    }
+
+    #[test]
+    fn git_change_maps_handle_branches_renames_deletes_binary_dirty_missing_ref_and_shallow() {
+        use std::process::Command;
+
+        use crate::git_diff::{compare_git_refs, get_file_diff, get_git_repo_status, WORKING_TREE_REF};
+        use crate::indexer::index_repository;
+        use crate::models::FileChangeKind;
+
+        fn git(dir: &std::path::Path, args: &[&str]) {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let tmp = TempDir::new().expect("tempdir");
+        let repo_dir = tmp.path().join("git-fixture");
+        std::fs::create_dir_all(repo_dir.join("src")).expect("mkdir src");
+
+        git(&tmp.path(), &["init", "git-fixture"]);
+        git(&repo_dir, &["config", "user.name", "Test User"]);
+        git(&repo_dir, &["config", "user.email", "test@example.com"]);
+        git(&repo_dir, &["checkout", "-b", "main"]);
+
+        std::fs::write(repo_dir.join("src/keep.ts"), "export const a = 1;\n").expect("write keep");
+        std::fs::write(repo_dir.join("src/rename_me.ts"), "export const r = 1;\n\n\n").expect("write rename");
+        std::fs::write(repo_dir.join("src/delete_me.ts"), "export const d = 1;\n").expect("write delete");
+        git(&repo_dir, &["add", "."]);
+        git(&repo_dir, &["commit", "-m", "initial"]);
+
+        // Feature branch with modify, rename, delete, add, and binary file
+        git(&repo_dir, &["checkout", "-b", "feat/changes"]);
+        std::fs::write(repo_dir.join("src/keep.ts"), "export const a = 2;\n").expect("modify keep");
+        std::fs::rename(
+            repo_dir.join("src/rename_me.ts"),
+            repo_dir.join("src/renamed.ts"),
+        )
+        .expect("rename");
+        std::fs::remove_file(repo_dir.join("src/delete_me.ts")).expect("delete");
+        std::fs::write(repo_dir.join("src/added.ts"), "export const n = 3;\n").expect("add");
+        std::fs::write(repo_dir.join("asset.bin"), &[0u8, 159, 146, 150, 0, 1, 2]).expect("binary");
+        git(&repo_dir, &["add", "."]);
+        git(&repo_dir, &["commit", "-m", "feature changes"]);
+
+        // Dirty working tree file
+        std::fs::write(repo_dir.join("src/dirty.ts"), "export const dirty = true;\n").expect("dirty");
+
+        let db = Database::open_in_memory().expect("open db");
+        let jobs = JobRegistry::default();
+        let repo = db
+            .add_repository(repo_dir.to_str().unwrap(), Some("Git Fixture"))
+            .expect("add repo");
+        let snap = index_repository(&db, &jobs, &repo.id, None).expect("index");
+
+        let status = get_git_repo_status(&db, &repo.id).expect("status");
+        assert!(status.is_git_repo);
+        assert_eq!(status.head_ref.as_deref(), Some("feat/changes"));
+        assert!(!status.is_shallow);
+        assert!(status.dirty_count >= 1);
+
+        // Compare main -> feat/changes
+        let cmp = compare_git_refs(&db, &repo.id, Some(&snap.id), "main", "feat/changes", None)
+            .expect("compare branches");
+        assert!(cmp.files.iter().any(|f| f.relative_path == "src/keep.ts" && f.change_kind == FileChangeKind::Modified && f.canonical_file_id.is_some()));
+        assert!(cmp.files.iter().any(|f| f.relative_path == "src/renamed.ts" && f.change_kind == FileChangeKind::Renamed));
+        assert!(cmp.files.iter().any(|f| f.relative_path == "src/delete_me.ts" && f.change_kind == FileChangeKind::Deleted));
+        assert!(cmp.files.iter().any(|f| f.relative_path == "src/added.ts" && f.change_kind == FileChangeKind::Added));
+        assert!(cmp.files.iter().any(|f| f.relative_path == "asset.bin" && f.is_binary));
+        assert!(!cmp.modules.is_empty());
+
+        let diff = get_file_diff(&db, &repo.id, "main", "feat/changes", "src/keep.ts").expect("diff");
+        assert!(diff.diff_text.contains("+export const a = 2;"));
+
+        let bin_diff = get_file_diff(&db, &repo.id, "main", "feat/changes", "asset.bin").expect("bin diff");
+        assert!(bin_diff.is_binary);
+
+        // Compare HEAD -> WORKING_TREE includes untracked dirty.ts
+        let wt_cmp = compare_git_refs(&db, &repo.id, Some(&snap.id), "HEAD", WORKING_TREE_REF, None)
+            .expect("compare working tree");
+        assert!(wt_cmp.files.iter().any(|f| f.relative_path == "src/dirty.ts" && f.change_kind == FileChangeKind::Added));
+
+        // Missing ref returns GitRefNotFound
+        let missing = compare_git_refs(&db, &repo.id, None, "nonexistent-ref", "HEAD", None);
+        assert!(matches!(missing, Err(CoreError::GitRefNotFound(_))));
+
+        // Shallow clone detection (file:// clone with --depth 1)
+        let shallow_dir = tmp.path().join("shallow-clone");
+        let url = format!("file:///{}", repo_dir.to_string_lossy().replace('\\', "/"));
+        git(&tmp.path(), &["clone", "--depth", "1", &url, shallow_dir.to_str().unwrap()]);
+        let shallow_repo = db
+            .add_repository(shallow_dir.to_str().unwrap(), Some("Shallow"))
+            .expect("add shallow");
+        let shallow_status = get_git_repo_status(&db, &shallow_repo.id).expect("shallow status");
+        assert!(shallow_status.is_shallow);
     }
 }

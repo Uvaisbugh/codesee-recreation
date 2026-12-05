@@ -319,3 +319,60 @@ export interface TourRecord {
   steps: TourStepRecord[];
   progress: TourProgressRecord | null;
 }
+
+export interface GitRefItem {
+  name: string;
+  refKind: string;
+  commitOid: string;
+  summary: string | null;
+}
+
+export interface GitRepoStatus {
+  isGitRepo: boolean;
+  headRef: string | null;
+  headOid: string | null;
+  isShallow: boolean;
+  dirtyCount: number;
+  refs: GitRefItem[];
+}
+
+export type FileChangeKind = "added" | "modified" | "deleted" | "renamed";
+
+export interface ChangedFileItem {
+  relativePath: string;
+  oldPath: string | null;
+  changeKind: FileChangeKind;
+  isBinary: boolean;
+  additions: number | null;
+  deletions: number | null;
+  canonicalFileId: string | null;
+  canonicalNodeId: string | null;
+  moduleId: string | null;
+  moduleNodeId: string | null;
+}
+
+export interface ModuleChangeSummary {
+  moduleId: string;
+  moduleNodeId: string;
+  rootPath: string;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+}
+
+export interface GitChangeComparison {
+  baseRef: string;
+  targetRef: string;
+  isShallow: boolean;
+  files: ChangedFileItem[];
+  modules: ModuleChangeSummary[];
+}
+
+export interface FileDiffPreview {
+  relativePath: string;
+  baseRef: string;
+  targetRef: string;
+  isBinary: boolean;
+  diffText: string;
+}

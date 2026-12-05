@@ -27,6 +27,12 @@ pub enum CoreError {
     #[error("Indexing failed: {0}")]
     IndexingFailed(String),
 
+    #[error("Not a Git repository: {0}")]
+    NotAGitRepository(String),
+
+    #[error("Git reference not found or invalid: {0}")]
+    GitRefNotFound(String),
+
     #[error("Database error: {0}")]
     Database(#[from] rusqlite::Error),
 
@@ -55,6 +61,8 @@ impl From<&CoreError> for ApiError {
             CoreError::SnapshotNotFound(_) => "SNAPSHOT_NOT_FOUND",
             CoreError::Cancelled => "CANCELLED",
             CoreError::IndexingFailed(_) => "INDEXING_FAILED",
+            CoreError::NotAGitRepository(_) => "NOT_A_GIT_REPOSITORY",
+            CoreError::GitRefNotFound(_) => "GIT_REF_NOT_FOUND",
             CoreError::Database(_) => "DATABASE_ERROR",
             CoreError::Serialization(_) => "SERIALIZATION_ERROR",
             CoreError::Io(_) => "IO_ERROR",
